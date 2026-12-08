@@ -544,7 +544,7 @@ export default function MarketPage(props: {
         </ctx.ui.Button>
       </div>
 
-      <div style={{ display: "flex", gap: "6px", "align-items": "center", "margin-bottom": "14px", "overflow-x": "auto", "padding-bottom": "2px" }}>
+      <div style={{ display: "flex", gap: "6px", "align-items": "center", "margin-bottom": "14px", "overflow-x": "auto", "overflow-y": "hidden", padding: "4px 2px" }}>
         <span style={{ "flex-shrink": 0, display: "inline-flex" }}>
           <ctx.ui.Button size="small" variant={category() === null ? "contrast" : "neutral"} onClick={() => { setCategory(null); void load() }}>
             {ctx.t("allCategories")} ({compact(categories().reduce((sum, item) => sum + item.count, 0))})
