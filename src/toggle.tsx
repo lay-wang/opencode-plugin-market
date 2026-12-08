@@ -5,6 +5,7 @@ import { Market } from "./rpc"
 
 type PluginRow = {
   id: string
+  spec: string
   label: string
   version: string | null
   description: string
@@ -65,6 +66,45 @@ export default function ToggleView(props: { screen: SessionScreen; close: () => 
     props.close()
   }
 
+  const remove = (plugin: PluginRow) =>
+    ctx.dialogs.open((dialog) => (
+      <ctx.ui.Dialog
+        title={ctx.t("removeTitle")}
+        footer={
+          <div style={{ display: "flex", gap: "8px" }}>
+            <ctx.ui.Button onClick={dialog.close}>{ctx.t("cancel")}</ctx.ui.Button>
+            <ctx.ui.Button
+              variant="danger"
+              onClick={() => {
+                dialog.close()
+                void drop(plugin)
+              }}
+            >
+              {ctx.t("removeOk")}
+            </ctx.ui.Button>
+          </div>
+        }
+      >
+        <div style={{ "line-height": 1.6 }}>
+          <p style={{ "margin": "0 0 10px" }}>{ctx.t("removeBody")}</p>
+          <div style={{ "font-size": "12px", opacity: 0.7, "font-family": "monospace", "word-break": "break-all" }}>{plugin.spec}</div>
+        </div>
+      </ctx.ui.Dialog>
+    ))
+
+  const drop = async (plugin: PluginRow) => {
+    setBusy(plugin.id)
+    try {
+      const result = await ctx.client.rpc(Market).removeSpec({ spec: plugin.spec, id: plugin.id })
+      setError(result.ok ? null : (result.error ?? ctx.t("failed")))
+      await load()
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const Heading = (heading: { title: string; hint?: string }) => (
     <div style={{ display: "flex", "align-items": "baseline", gap: "8px", margin: "16px 0 2px" }}>
       <span style={{ "font-size": "12px", opacity: 0.55, "text-transform": "uppercase", "letter-spacing": "0.04em" }}>{heading.title}</span>
@@ -82,6 +122,7 @@ export default function ToggleView(props: { screen: SessionScreen; close: () => 
     busy?: boolean
     onFlip?: (enabled: boolean) => void
     onPick?: () => void
+    onRemove?: () => void
   }) => (
     <div
       onClick={() => row.onPick?.()}
@@ -115,7 +156,23 @@ export default function ToggleView(props: { screen: SessionScreen; close: () => 
       </div>
       <Show when={row.toggleable}>
         <div onClick={(event) => event.stopPropagation()}>
-          <ctx.ui.Switch hideLabel label={row.title} checked={row.enabled ?? true} disabled={row.busy} onChange={(next) => row.onFlip?.(next)} />
+          <ctx.ui.Tooltip value={ctx.t("switchHint")}>
+            <ctx.ui.Switch hideLabel label={row.title} checked={row.enabled ?? true} disabled={row.busy} onChange={(next) => row.onFlip?.(next)} />
+          </ctx.ui.Tooltip>
+        </div>
+      </Show>
+      <Show when={row.onRemove}>
+        <div onClick={(event) => event.stopPropagation()}>
+          <ctx.ui.Tooltip value={ctx.t("uninstall")}>
+            <ctx.ui.IconButton
+              icon="outline-trash"
+              size="small"
+              variant="ghost-muted"
+              label={ctx.t("uninstall")}
+              disabled={row.busy}
+              onClick={() => row.onRemove?.()}
+            />
+          </ctx.ui.Tooltip>
         </div>
       </Show>
       <Show when={row.onPick && !row.toggleable}>
@@ -142,6 +199,7 @@ export default function ToggleView(props: { screen: SessionScreen; close: () => 
               toggleable={plugin.toggleable}
               busy={busy() === plugin.id}
               onFlip={(next) => void flip(plugin.id, next)}
+              onRemove={() => remove(plugin)}
             />
           )}
         </For>

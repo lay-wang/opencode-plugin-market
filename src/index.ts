@@ -51,6 +51,8 @@ type Catalog = { at: number; items: Entry[]; categories: Category[] }
 
 type ToggleRow = {
   id: string
+  /** The exact entry in `plugins[]`, with the leading "-" when the plugin is switched off. */
+  spec: string
   label: string
   version: string | null
   description: string
@@ -579,34 +581,45 @@ export default Plugin.define({
       const raw = (await specs()).slice()
 
       const runtime = await list()
-      const disabled = new Map<string, string>()
-      for (const spec of raw) if (spec.startsWith("-")) disabled.set(spec.slice(1), spec)
+      // Both spellings, because the "-" line may carry a version and the package line may not.
+      const off = new Map<string, string>()
+      for (const spec of raw) {
+        if (!spec.startsWith("-")) continue
+        off.set(spec.slice(1), spec)
+        off.set(bareSpec(spec.slice(1)), spec)
+      }
       const describe = await describeFrom()
+      const used = new Set<string>()
 
       const plugins: ToggleRow[] = []
       for (const spec of raw) {
         if (spec.startsWith("-")) continue
         const match = find(runtime, spec)
         // A disabled plugin has no runtime entry, so its "-id" line is the only link to it.
-        const id = match?.id ?? [...disabled.keys()].find((d) => bareSpec(spec) === d || bareSpec(spec).endsWith(d)) ?? (bareSpec(spec).split("/").pop() ?? spec)
+        const offSpec = off.get(spec) ?? off.get(bareSpec(spec))
+        if (offSpec) used.add(offSpec)
+        const id = match?.id ?? core(bareSpec(spec))
         if (id === SELF || id === "opencode-plugin-market") continue
-        const off = disabled.get(id)
         plugins.push({
           id,
+          spec,
           label: match?.id ?? id,
           version: (match?.source.version as string | undefined) ?? null,
           description: describe(spec),
-          enabled: !off,
-          status: off ? "off" : match?.state.status === "active" ? "active" : "failed",
+          enabled: !offSpec,
+          status: offSpec ? "off" : match?.state.status === "active" ? "active" : "failed",
           error: match?.state.error ?? null,
-          toggleable: Boolean(match) || Boolean(off),
+          toggleable: Boolean(match) || Boolean(offSpec),
         })
-        if (off) disabled.delete(id)
       }
-      for (const [id, spec] of disabled) {
+      // A "-id" line whose package is no longer listed still belongs to someone: it is the only trace left of it.
+      for (const spec of raw) {
+        if (!spec.startsWith("-") || used.has(spec)) continue
+        const id = core(bareSpec(spec.slice(1)))
         if (id === SELF || id === "opencode-plugin-market") continue
         plugins.push({
           id,
+          spec,
           label: id,
           version: null,
           description: describe(spec.slice(1)),
@@ -644,14 +657,43 @@ export default Plugin.define({
       }
     }
 
+    /**
+     * Removes one exact entry, as the switch list sees it. `uninstall` matches by package name, which is right for the
+     * catalog; here the entry may be a local directory, and a `-id` line has no package name at all.
+     */
+    const removeSpec = async (input: { spec: string; id: string }) => {
+      try {
+        const path = await fileWith(input.spec)
+        if (!path) throw new Error("err.notConfigured")
+        await patchConfig(path, (src) => removeEntry(src, input.spec), (before) => before.filter((entry) => entry !== input.spec))
+        // A disabled plugin leaves a "-id" line behind, in either spelling; removing the plugin takes it with it.
+        const lines = new Set([`-${input.spec}`, `-${input.id}`, `-${bareSpec(input.spec)}`])
+        for (const off of lines) {
+          const offPath = await fileWith(off)
+          if (!offPath) continue
+          await patchConfig(offPath, (src) => removeEntry(src, off), (before) => before.filter((entry) => entry !== off))
+        }
+        await settle(input.spec, false, 20_000)
+        return { ok: true, error: null }
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+
     const setEnabled = async (input: { id: string; enabled: boolean }) => {
       try {
         const entry = `-${input.id}`
         // The "-id" line lives as near as possible to the entry it disables: same file, added last.
         if (input.enabled) {
-          const path = await fileWith(entry)
-          if (!path) return { ok: true, error: null }
-          await patchConfig(path, (src) => removeEntry(src, entry), (before) => before.filter((e) => e !== entry))
+          // The line may carry a version or a scope (`-@scope/thing@1.2.3`), so match on the name, not on `-id`.
+          for (const path of await configPaths()) {
+            for (const line of pluginsOf(await fs.readFile(path, "utf8")).map(String)) {
+              if (!line.startsWith("-")) continue
+              const inner = line.slice(1)
+              if (bareSpec(inner) !== input.id && core(bareSpec(inner)) !== input.id) continue
+              await patchConfig(path, (src) => removeEntry(src, line), (before) => before.filter((e) => e !== line))
+            }
+          }
         } else {
           // A "-id" must sit after its package to take effect, so it goes in the file that lists that package.
           const path = await fileListing(input.id)
@@ -685,6 +727,7 @@ export default Plugin.define({
       uninstall: once(uninstall, busy),
       update: once(update, busy),
       setEnabled: once(setEnabled, busy),
+      removeSpec: once(removeSpec, busy),
     })
   },
 })

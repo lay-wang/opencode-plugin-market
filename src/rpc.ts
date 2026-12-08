@@ -85,6 +85,7 @@ const ToggleRow = {
   type: "object",
   properties: {
     id: { type: "string" },
+    spec: { type: "string" },
     label: { type: "string" },
     version: { anyOf: [{ type: "string" }, { type: "null" }] },
     description: { type: "string" },
@@ -93,7 +94,7 @@ const ToggleRow = {
     error: { anyOf: [{ type: "string" }, { type: "null" }] },
     toggleable: { type: "boolean" },
   },
-  required: ["id", "label", "version", "description", "enabled", "status", "error", "toggleable"],
+  required: ["id", "spec", "label", "version", "description", "enabled", "status", "error", "toggleable"],
   additionalProperties: false,
 } as const
 
@@ -230,6 +231,15 @@ export const Market = Rpc.define({
         type: "object",
         properties: { id: { type: "string" }, enabled: { type: "boolean" } },
         required: ["id", "enabled"],
+        additionalProperties: false,
+      },
+      output: Result,
+    },
+    removeSpec: {
+      input: {
+        type: "object",
+        properties: { spec: { type: "string" }, id: { type: "string" } },
+        required: ["spec", "id"],
         additionalProperties: false,
       },
       output: Result,
