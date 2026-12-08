@@ -1,6 +1,6 @@
 {
   "name": "opencode-plugin-market",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Plugin marketplace for the OpenCode desktop app: search the OpenDock catalog, install, update and remove plugins, and turn them on or off from the conversation without editing config.",
   "type": "module",
   "exports": {

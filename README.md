@@ -37,7 +37,8 @@ Open **Settings › Plugin Market**. The catalog loads on first open and is cach
 
 - The catalog is OpenDock's published snapshot, `src/data/plugins.json` in [qunqin24/opendock](https://github.com/qunqin24/opendock), fetched from jsDelivr with raw GitHub as the fallback. A stale cached copy is used when both are unreachable. The refresh button re-fetches it immediately.
 - **Installing a plugin runs third-party code inside your OpenCode server, with your privileges.** Nothing in this catalog is reviewed. Every install asks for confirmation, naming the package, the registry and the file it writes.
-- The plugin only calls the `opencode plugin` CLI for installs, updates and removals, exactly the command you would type. The switch writes the `"-id"` line itself, because the CLI has no command for disabling.
+- The plugin only calls the `opencode plugin` CLI to download a package, exactly the command you would type. The config file is written by the plugin itself, because the CLI edits `opencode.json` even when the app reads `opencode.jsonc` and end up loading the plugin twice.
+- Installs and updates pin the exact version npm publishes, e.g. `@scope/name@1.2.3`. A bare spec is resolved through this machine's npm mirror, whose `latest` can lag behind npmjs by hours — which is what made an update look finished while the old version kept loading.
 - This package now includes what `opencode-plugin-toggle` did. Having both installed shows two header icons, and the older package is deprecated; remove it from your `plugins` array.
 - V1 plugins are tagged in the list. They will fail to load on OpenCode 2 — the tag is a warning, not a filter.
 

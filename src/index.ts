@@ -84,15 +84,17 @@ const CATEGORY_LABELS: Record<string, string> = {
 
 /* ---------- config, read and written ---------- */
 
-const configPath = async (): Promise<string | null> => {
+/** The app merges both files, so a plugin may be listed in either one. `.jsonc` first, as it is the one people edit. */
+const configPaths = async (): Promise<string[]> => {
+  const paths: string[] = []
   for (const name of ["opencode.jsonc", "opencode.json"]) {
     const path = join(configDir, name)
     try {
       await fs.access(path)
-      return path
+      paths.push(path)
     } catch {}
   }
-  return null
+  return paths
 }
 
 const bareSpec = (spec: string) => spec.replace(/@[^@/]*$/, "")
@@ -111,9 +113,7 @@ const stable = (value: unknown): string => {
  * Writes only when the edit parses back to exactly the intended array, and keeps the previous file as a backup.
  * An entry placed in the wrong spot, or a dropped bracket, would take every plugin with it.
  */
-async function patchConfig(edit: (src: string) => string, expect: (before: unknown[]) => unknown[]): Promise<void> {
-  const path = await configPath()
-  if (!path) throw new Error("找不到 opencode 配置文件")
+async function patchConfig(path: string, edit: (src: string) => string, expect: (before: unknown[]) => unknown[]): Promise<void> {
   const before = await fs.readFile(path, "utf8")
   const after = edit(before)
   if (after === before) return
@@ -122,6 +122,31 @@ async function patchConfig(edit: (src: string) => string, expect: (before: unkno
     throw new Error("改写后的配置校验失败，已放弃写入")
   await fs.writeFile(`${path}.toggle-backup`, before)
   await fs.writeFile(path, after)
+}
+
+/** Where a new entry goes: the file that already lists plugins, so the two files do not drift apart. */
+async function writeTarget(): Promise<string> {
+  const paths = await configPaths()
+  if (!paths.length) throw new Error("找不到 opencode 配置文件")
+  for (const path of paths) if (pluginsOf(await fs.readFile(path, "utf8")).length) return path
+  return paths[0]
+}
+
+/** The file an entry lives in, or null when the plugin is configured in neither. */
+async function fileWith(spec: string): Promise<string | null> {
+  for (const path of await configPaths()) {
+    if ((pluginsOf(await fs.readFile(path, "utf8")) as unknown[]).includes(spec)) return path
+  }
+  return null
+}
+
+/** The file that lists a plugin by entry or by name, for a `-id` line that has to sit after it. */
+async function fileListing(id: string): Promise<string> {
+  for (const path of await configPaths()) {
+    const entries = pluginsOf(await fs.readFile(path, "utf8")).map(String)
+    if (entries.some((entry) => !entry.startsWith("-") && (bareSpec(entry) === id || bareSpec(entry).endsWith(`/${id}`) || bareSpec(entry).endsWith(`-${id}`)))) return path
+  }
+  return writeTarget()
 }
 
 /* ---------- npm versions ---------- */
@@ -247,7 +272,16 @@ async function runCli(args: string[]): Promise<void> {
     const result = await new Promise<{ code: number; output: string }>((resolve) => {
       // The market compares versions on npmjs, so the CLI must install from the same registry. The user's own
       // registry may be a mirror that lags or, as seen here, answers 500 for a scoped package.
-      const child = spawn(bin, args, { env: { ...process.env, npm_config_registry: "https://registry.npmjs.org" } })
+      // The market compares versions on npmjs, so the CLI must install from the same registry. The user's own
+      // registry may be a mirror that lags or, as seen here, answers 500 for a scoped package. Both spellings, because
+      // which one the bundled runtime reads is not documented.
+      const child = spawn(bin, args, {
+        env: {
+          ...process.env,
+          npm_config_registry: "https://registry.npmjs.org",
+          NPM_CONFIG_REGISTRY: "https://registry.npmjs.org",
+        },
+      })
       let output = ""
       // Without this the app would spin forever when the registry stops answering.
       const timer = setTimeout(() => {
@@ -283,18 +317,21 @@ export default Plugin.define({
       return (Array.isArray(listed) ? listed : ((listed as { data?: unknown[] })?.data ?? [])) as Runtime[]
     }
 
+    /** Every configured spec, from both files: an entry the CLI wrote to `opencode.json` is just as installed. */
     const specs = async (): Promise<string[]> => {
-      const path = await configPath()
-      const src = path ? await fs.readFile(path, "utf8") : ""
-      return pluginsOf(src)
-        .map((entry) =>
-          typeof entry === "string"
-            ? entry
-            : typeof (entry as { package?: unknown })?.package === "string"
-              ? (entry as { package: string }).package
-              : "",
-        )
-        .filter(Boolean) as string[]
+      const out: string[] = []
+      for (const path of await configPaths()) {
+        for (const entry of pluginsOf(await fs.readFile(path, "utf8"))) {
+          const spec =
+            typeof entry === "string"
+              ? entry
+              : typeof (entry as { package?: unknown })?.package === "string"
+                ? (entry as { package: string }).package
+                : ""
+          if (spec && !out.includes(spec)) out.push(spec)
+        }
+      }
+      return out
     }
 
     const find = (runtime: Runtime[], spec: string) =>
@@ -374,10 +411,30 @@ export default Plugin.define({
       }
     }
 
+    /**
+     * The CLI writes its own idea of the configuration, into a file this app may not even read, so it is used only as a
+     * downloader: the files are put back exactly as they were and every edit goes through `patchConfig` instead.
+     */
+    const download = async (args: string[]): Promise<void> => {
+      const saved = await Promise.all(
+        (await configPaths()).map(async (path) => ({ path, src: await fs.readFile(path, "utf8") })),
+      )
+      try {
+        await runCli(args)
+      } finally {
+        for (const { path, src } of saved) await fs.writeFile(path, src).catch(() => {})
+      }
+    }
+
     const install = async (input: { name: string }) => {
       try {
         if (!/^(@[\w.-]+\/)?[\w.-]+$/.test(input.name)) throw new Error("包名不合法，已放弃安装")
-        await runCli(["plugin", "add", input.name])
+        // Pin the version npm publishes. A bare spec is resolved through this machine's npm mirror at load time, and
+        // that mirror's `latest` lags behind npmjs, which is how an update could look done and change nothing.
+        const { version } = await npmInfo(input.name)
+        const spec = version ? `${input.name}@${version}` : input.name
+        await download(["plugin", "add", spec])
+        await patchConfig(await writeTarget(), (src) => (pluginsOf(src).includes(spec) ? src : addEntry(src, spec)), (before) => [...before, spec])
         await settle(input.name, true, 90_000)
         // An installed plugin can still be broken; say so now rather than leaving a silently dead row.
         const loaded = find(await list(), input.name)
@@ -395,7 +452,10 @@ export default Plugin.define({
           (candidate) => !candidate.startsWith("-") && samePackage(bareSpec(candidate), input.name),
         )
         if (!spec) throw new Error("配置里没有这个插件")
-        await runCli(["plugin", "remove", spec])
+        const path = await fileWith(spec)
+        if (!path) throw new Error("配置里没有这个插件")
+        // Removing the line is all it takes; the download cache is left alone, so a reinstall is instant.
+        await patchConfig(path, (src) => removeEntry(src, spec), (before) => before.filter((entry) => entry !== spec))
         await settle(spec, false, 20_000)
         return { ok: true, error: null }
       } catch (error) {
@@ -427,10 +487,23 @@ export default Plugin.define({
           (candidate) => !candidate.startsWith("-") && samePackage(bareSpec(candidate), input.name),
         )
         if (!spec) throw new Error("配置里没有这个插件")
+        const path = await fileWith(spec)
+        if (!path) throw new Error("配置里没有这个插件")
         const before = (find(await list(), spec)?.source.version as string | undefined) ?? null
-        // `plugin add` on a package that is already configured does nothing; `plugin update` is the one that moves it.
-        await runCli(["plugin", "update", spec])
-        const after = await waitVersion(spec, before, 15_000)
+        // The CLI's own `update` trusts the mirror's `latest` and so finds nothing; the version to move to is the one
+        // npmjs publishes, and asking for it by number is what makes the download happen.
+        const { version } = await npmInfo(input.name)
+        if (!version) throw new Error("查不到 npm 上的最新版本，请稍后再试")
+        const next = `${input.name}@${version}`
+        if (next === spec) throw new Error(`已经是 ${version}，不需要更新`)
+        await download(["plugin", "add", next])
+        // One line changes: the old spec becomes the pinned new one, in the file that held it.
+        await patchConfig(
+          path,
+          (src) => addEntry(removeEntry(src, spec), next),
+          (before) => [...before.filter((entry) => entry !== spec), next],
+        )
+        const after = await waitVersion(next, before, 20_000)
         const loaded = find(await list(), input.name)
         if (loaded && loaded.state.status !== "active") {
           return { ok: false, error: `已更新，但加载失败：${loaded.state.error ?? "未知原因"}` }
@@ -468,17 +541,7 @@ export default Plugin.define({
      * This is the list the market's Discover/Installed tabs cannot show, because those only know catalog packages.
      */
     const toggles = async () => {
-      const path = await configPath()
-      const src = path ? await fs.readFile(path, "utf8") : ""
-      const raw = (pluginsOf(src) as unknown[])
-        .map((entry) =>
-          typeof entry === "string"
-            ? entry
-            : typeof (entry as { package?: unknown })?.package === "string"
-              ? (entry as { package: string }).package
-              : "",
-        )
-        .filter(Boolean) as string[]
+      const raw = (await specs()).slice()
 
       const runtime = await list()
       const disabled = new Map<string, string>()
@@ -549,8 +612,16 @@ export default Plugin.define({
     const setEnabled = async (input: { id: string; enabled: boolean }) => {
       try {
         const entry = `-${input.id}`
-        if (input.enabled) await patchConfig((src) => removeEntry(src, entry), (before) => before.filter((e) => e !== entry))
-        else await patchConfig((src) => (pluginsOf(src).includes(entry) ? src : addEntry(src, entry)), (before) => [...before, entry])
+        // The "-id" line lives as near as possible to the entry it disables: same file, added last.
+        if (input.enabled) {
+          const path = await fileWith(entry)
+          if (!path) return { ok: true, error: null }
+          await patchConfig(path, (src) => removeEntry(src, entry), (before) => before.filter((e) => e !== entry))
+        } else {
+          // A "-id" must sit after its package to take effect, so it goes in the file that lists that package.
+          const path = await fileListing(input.id)
+          await patchConfig(path, (src) => (pluginsOf(src).includes(entry) ? src : addEntry(src, entry)), (before) => [...before, entry])
+        }
         await settleById(input.id, input.enabled)
         return { ok: true, error: null }
       } catch (error) {

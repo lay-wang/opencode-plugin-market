@@ -57,14 +57,15 @@ export default Plugin.define({
       checkFailed: "Update check failed: ",
       toggle: "Plugins & Skills",
       toggleCommand: "Switch plugins, or insert a skill",
+      openMarket: "Open plugin market",
       plugins: "Plugins",
       skills: "Skills",
       fromPlugin: "provided by a plugin",
       insert: "insert",
       hint: "click one to add it to your prompt",
       done: "Done",
-      showToggle: "Show the switch in the conversation",
-      showToggleDesc: "Adds a button to the session header that turns installed plugins on and off and inserts skills into the prompt.",
+      showToggle: "Header button",
+      showToggleDesc: "Turn plugins on and off, and insert skills, from the session header.",
     },
     zh: {
       title: "插件市场",
@@ -117,14 +118,15 @@ export default Plugin.define({
       checkFailed: "检查更新失败：",
       toggle: "插件与技能",
       toggleCommand: "开关插件，或插入技能",
+      openMarket: "打开插件市场",
       plugins: "插件",
       skills: "技能",
       fromPlugin: "由插件提供",
       insert: "插入",
       hint: "点击插入到输入框",
       done: "完成",
-      showToggle: "在对话界面显示开关",
-      showToggleDesc: "在会话标题栏加一个按钮，用来开关已安装的插件，并把技能插入输入框。",
+      showToggle: "显示标题栏开关",
+      showToggleDesc: "在会话标题栏加一个开关按钮。",
     },
   },
   setup(ctx) {
@@ -141,9 +143,20 @@ export default Plugin.define({
           title={ctx.t("toggle")}
           size="x-large"
           footer={
-            <ctx.ui.Button variant="contrast" onClick={dialog.close}>
-              {ctx.t("done")}
-            </ctx.ui.Button>
+            <div style={{ display: "flex", gap: "8px" }}>
+              <ctx.ui.Button
+                variant="neutral"
+                onClick={() => {
+                  dialog.close()
+                  ctx.layout.settings("plugin-market")
+                }}
+              >
+                {ctx.t("openMarket")}
+              </ctx.ui.Button>
+              <ctx.ui.Button variant="contrast" onClick={dialog.close}>
+                {ctx.t("done")}
+              </ctx.ui.Button>
+            </div>
           }
         >
           <ToggleView screen={screen} close={dialog.close} />
