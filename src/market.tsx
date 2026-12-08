@@ -492,6 +492,13 @@ export default function MarketPage(props: {
           </span>
         </div>
         <div style={{ flex: 1 }} />
+        <ctx.ui.Tooltip value={ctx.t("showToggleDesc")}>
+          <ctx.ui.Switch
+            label={ctx.t("showToggle")}
+            checked={props.toggle.value?.header ?? true}
+            onChange={(next) => props.toggle.set({ header: next })}
+          />
+        </ctx.ui.Tooltip>
         <ctx.ui.Button size="small" variant="neutral" busy={updating() !== null} onClick={() => void updateAll()}>
           {pending().length ? ctx.t("updateAll") : ctx.t("upToDate")}
           <Show when={pending().length}>
@@ -538,21 +545,25 @@ export default function MarketPage(props: {
       </div>
 
       <div style={{ display: "flex", gap: "6px", "align-items": "center", "margin-bottom": "14px", "overflow-x": "auto", "padding-bottom": "2px" }}>
-        <ctx.ui.Button size="small" variant={category() === null ? "contrast" : "neutral"} onClick={() => { setCategory(null); void load() }}>
-          {ctx.t("allCategories")} ({compact(categories().reduce((sum, item) => sum + item.count, 0))})
-        </ctx.ui.Button>
+        <span style={{ "flex-shrink": 0, display: "inline-flex" }}>
+          <ctx.ui.Button size="small" variant={category() === null ? "contrast" : "neutral"} onClick={() => { setCategory(null); void load() }}>
+            {ctx.t("allCategories")} ({compact(categories().reduce((sum, item) => sum + item.count, 0))})
+          </ctx.ui.Button>
+        </span>
         <For each={categories()}>
           {(item) => (
-            <ctx.ui.Button
-              size="small"
-              variant={category() === item.id ? "contrast" : "neutral"}
-              onClick={() => {
-                setCategory(category() === item.id ? null : item.id)
-                void load()
-              }}
-            >
-              {labelOf(item)}
-            </ctx.ui.Button>
+            <span style={{ "flex-shrink": 0, display: "inline-flex" }}>
+              <ctx.ui.Button
+                size="small"
+                variant={category() === item.id ? "contrast" : "neutral"}
+                onClick={() => {
+                  setCategory(category() === item.id ? null : item.id)
+                  void load()
+                }}
+              >
+                {labelOf(item)}
+              </ctx.ui.Button>
+            </span>
           )}
         </For>
       </div>
@@ -585,14 +596,6 @@ export default function MarketPage(props: {
           <ctx.ui.Button size="small" variant="ghost" onClick={() => ctx.layout.settings("shortcuts")}>
             {ctx.t("changeShortcut")}
           </ctx.ui.Button>
-        </div>
-        <div style={{ "max-width": "560px" }}>
-          <ctx.ui.Switch
-            label={ctx.t("showToggle")}
-            description={ctx.t("showToggleDesc")}
-            checked={props.toggle.value?.header ?? true}
-            onChange={(next) => props.toggle.set({ header: next })}
-          />
         </div>
       </div>
     </div>

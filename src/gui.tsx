@@ -86,8 +86,8 @@ export default Plugin.define({
       insert: "insert",
       hint: "click one to add it to your prompt",
       done: "Done",
-      showToggle: "Header button",
-      showToggleDesc: "Turn plugins on and off, and insert skills, from the session header.",
+      showToggle: "Toggle",
+      showToggleDesc: "Show the plugin switch in the session header.",
     },
     zh: {
       title: "插件市场",
@@ -169,8 +169,8 @@ export default Plugin.define({
       insert: "插入",
       hint: "点击插入到输入框",
       done: "完成",
-      showToggle: "显示标题栏开关",
-      showToggleDesc: "在会话标题栏加一个开关按钮。",
+      showToggle: "Toggle",
+      showToggleDesc: "在会话标题栏显示插件开关按钮。",
     },
   },
   setup(ctx) {
