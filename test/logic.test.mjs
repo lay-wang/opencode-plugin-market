@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { localSpec, newer, samePackage } from "../src/logic.ts"
+import { readFileSync } from "node:fs"
+import { localSpec, newer, samePackage, search } from "../src/logic.ts"
 
 const cases = [
   ["newer: a patch ahead", newer("0.49.45", "0.49.42"), true],
@@ -19,3 +20,29 @@ const cases = [
 
 for (const [name, got, want] of cases) assert.equal(got, want, name)
 console.log(`${cases.length} checks passed`)
+
+const catalog = [
+  { name: "opencode-plugin-market", title: "Market", description: "OpenCode 桌面应用的插件市场：搜索、安装、移除插件", keywords: "opencode-plugin marketplace", label: "工具与命令" },
+  { name: "opencode-toggle-thing", title: "Toggle", description: "开关插件", keywords: "opencode-plugin toggle", label: "工具与命令" },
+  { name: "@aria/marketplace", title: "Aria Marketplace", description: "a theme", keywords: "marketplace theme", label: "界面与主题" },
+]
+const first = (query) => search(catalog, query)[0]?.name
+
+// The reasons a substring test was not enough: word order, an extra space, a typo, and a category name.
+assert.equal(first("插件市场"), "opencode-plugin-market", "search: exact Chinese")
+assert.equal(first("插件 市场"), "opencode-plugin-market", "search: extra space")
+assert.equal(first("插件商场"), "opencode-plugin-market", "search: one wrong character")
+assert.equal(first("工具与命令"), "opencode-plugin-market", "search: category label")
+assert.equal(first("市场"), "opencode-plugin-market", "search: shorter than the description")
+// Relevance order, not the catalog's own order: the title hit wins over a keyword-only hit.
+assert.equal(first("marketplace"), "@aria/marketplace", "search: name outranks keywords")
+assert.equal(first("toggle"), "opencode-toggle-thing", "search: finds the only match")
+assert.deepEqual(search(catalog, "zzzz"), [], "search: garbage matches nothing")
+assert.ok(search(catalog, "插件市场").every((item) => "label" in item), "search: index field is kept")
+console.log("search: fuzzy, ranking and label checks passed")
+
+// OpenDock discovers plugins by this keyword and keeps only the first 8 keywords, so both rules are load-bearing.
+const { keywords } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
+assert.ok(keywords.includes("opencode-plugin"), "opencode-plugin keyword is how OpenDock finds the package")
+assert.ok(keywords.length <= 8, `OpenDock drops keywords after the 8th, found ${keywords.length}`)
+console.log("keywords: discovery + cap checks passed")

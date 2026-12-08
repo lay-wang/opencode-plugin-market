@@ -26,7 +26,8 @@ type Counts = {
   stars: { s10: number; s100: number; s1000: number }
 }
 
-const CONFIRMED = "plugin-market:install-confirmed"
+type Updates = Array<{ name: string; current: string | null; latest: string | null; repo: string | null }>
+
 const PAGE = 50
 
 const compact = (value: number) =>
@@ -50,7 +51,7 @@ export default function MarketPage() {
   const [more, setMore] = createSignal(false)
   const [busy, setBusy] = createSignal<string | null>(null)
   const [error, setError] = createSignal<string | null>(null)
-  const [updates, setUpdates] = createSignal<Array<{ name: string; current: string | null; latest: string | null }>>([])
+  const [updates, setUpdates] = createSignal<Updates>([])
   const [updating, setUpdating] = createSignal<string | null>(null)
 
   const updateFor = (name: string) => updates().find((item) => samePackage(item.name, name))
@@ -61,6 +62,11 @@ export default function MarketPage() {
   }
   const pending = () =>
     updates().filter((item) => item.latest && item.current && newer(item.latest, item.current))
+  // Installed view: whatever needs attention first, then the rest in catalog order.
+  const visible = () =>
+    installedOnly()
+      ? [...rows()].sort((a, b) => Number(Boolean(pendingFor(b.name))) - Number(Boolean(pendingFor(a.name))))
+      : rows()
 
   const filters = () => ({ category: category(), health: health(), opencode: opencode(), days: days(), minStars: minStars() })
   const active = () => Object.values(filters()).filter((value) => value !== null).length + (installedOnly() ? 1 : 0)
@@ -89,7 +95,7 @@ export default function MarketPage() {
   const refreshUpdates = async () => {
     try {
       const next = await ctx.client.rpc(Market).updates({})
-      if (!ctx.signal.aborted) setUpdates(next.items as Array<{ name: string; current: string | null; latest: string | null }>)
+      if (!ctx.signal.aborted) setUpdates(next.items as Updates)
     } catch (e) {
       // Silence here reads as "everything is up to date", which is a different fact.
       if (!ctx.signal.aborted) setError(`${ctx.t("checkFailed")}${e instanceof Error ? e.message : String(e)}`)
@@ -135,8 +141,8 @@ export default function MarketPage() {
 
   const pick = (entry: Entry) => {
     if (entry.installed) return void run(entry, false)
-    // Installing runs someone else's npm code as this server, so the first one needs a deliberate yes.
-    if (localStorage.getItem(CONFIRMED)) return void run(entry, true)
+    // Installing runs someone else's npm code as this server, with the CLI that owns it. Say exactly what will run
+    // and where it lands, every time: the same click on a different row installs a different package.
     ctx.dialogs.open((dialog) => (
       <ctx.ui.Dialog
         title={ctx.t("confirmTitle")}
@@ -146,7 +152,6 @@ export default function MarketPage() {
             <ctx.ui.Button
               variant="contrast"
               onClick={() => {
-                localStorage.setItem(CONFIRMED, "1")
                 dialog.close()
                 void run(entry, true)
               }}
@@ -157,10 +162,15 @@ export default function MarketPage() {
         }
       >
         <div style={{ "line-height": 1.6 }}>
-          <p style={{ margin: "0 0 8px" }}>{ctx.t("confirmBody")}</p>
-          <p style={{ margin: 0, opacity: 0.7 }}>
-            <code>{entry.name}</code>
-          </p>
+          <p style={{ margin: "0 0 10px" }}>{ctx.t("confirmBody")}</p>
+          <div style={{ display: "grid", gap: "4px", "font-size": "12px", opacity: 0.75 }}>
+            <div>
+              <code>opencode plugin add {entry.name}</code>
+            </div>
+            <div>
+              {ctx.t("confirmSource")} registry.npmjs.org · {ctx.t("confirmWrites")} opencode.jsonc → plugins[]
+            </div>
+          </div>
         </div>
       </ctx.ui.Dialog>
     ))
@@ -314,9 +324,28 @@ export default function MarketPage() {
         <ctx.ui.Button variant={active() ? "contrast" : "neutral"} onClick={openFilters}>
           {active() ? `${ctx.t("filters")} (${active()})` : ctx.t("filters")}
         </ctx.ui.Button>
-        <ctx.ui.Button variant={installedOnly() ? "contrast" : "neutral"} onClick={() => { setInstalledOnly(!installedOnly()); void load() }}>
-          {ctx.t("installedOnly")}
-        </ctx.ui.Button>
+        <div style={{ display: "flex", gap: "4px" }}>
+          <ctx.ui.Button
+            size="small"
+            variant={installedOnly() ? "neutral" : "contrast"}
+            onClick={() => {
+              setInstalledOnly(false)
+              void load()
+            }}
+          >
+            {ctx.t("discover")}
+          </ctx.ui.Button>
+          <ctx.ui.Button
+            size="small"
+            variant={installedOnly() ? "contrast" : "neutral"}
+            onClick={() => {
+              setInstalledOnly(true)
+              void load()
+            }}
+          >
+            {ctx.t("installedOnly")}
+          </ctx.ui.Button>
+        </div>
         <ctx.ui.Tooltip value={ctx.t("refresh")}>
           <ctx.ui.IconButton icon="outline-rotate-clockwise" label={ctx.t("refresh")} onClick={() => { void load(); void refreshUpdates() }} />
         </ctx.ui.Tooltip>
@@ -367,7 +396,7 @@ export default function MarketPage() {
       </Show>
 
       <Show when={!loading()} fallback={<ctx.ui.Loader />}>
-        <For each={rows()}>
+        <For each={visible()}>
           {(entry) => (
             <div
               style={{
@@ -397,6 +426,22 @@ export default function MarketPage() {
                       <span style={{ "font-size": "11px", padding: "0 5px", "border-radius": "4px", background: "color-mix(in srgb, #d9a13b 18%, transparent)" }}>
                         {item().current} → {item().latest}
                       </span>
+                    )}
+                  </Show>
+                  <Show when={pendingFor(entry.name)?.repo}>
+                    {(repo) => (
+                      <a
+                        href={`${repo()}/releases`}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={(event) => {
+                          event.preventDefault()
+                          ctx.system.openExternal(`${repo()}/releases`)
+                        }}
+                        style={{ "font-size": "11px", color: "inherit", opacity: 0.6 }}
+                      >
+                        {ctx.t("whatChanged")}
+                      </a>
                     )}
                   </Show>
                   <Show when={entry.opencode && entry.opencode !== "v2" && entry.opencode !== "both"}>

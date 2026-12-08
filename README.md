@@ -32,8 +32,8 @@ Open **Settings › Plugin Market**. The catalog loads on first open and is cach
 
 ## Notes
 
-- The catalog comes from `https://www.opendock.net/zh/plugins-index.json` — the same file the site itself uses. The refresh button re-fetches it immediately.
-- **Installing a plugin runs third-party code inside your OpenCode server, with your privileges.** Nothing in this catalog is reviewed. The first install asks for confirmation and remembers the answer.
+- The catalog is OpenDock's published snapshot, `src/data/plugins.json` in [qunqin24/opendock](https://github.com/qunqin24/opendock), fetched from jsDelivr with raw GitHub as the fallback. A stale cached copy is used when both are unreachable. The refresh button re-fetches it immediately.
+- **Installing a plugin runs third-party code inside your OpenCode server, with your privileges.** Nothing in this catalog is reviewed. Every install asks for confirmation, naming the package, the registry and the file it writes.
 - The plugin only calls the `opencode plugin` CLI, exactly the command you would type. It does not rewrite your configuration by itself.
 - V1 plugins are tagged in the list. They will fail to load on OpenCode 2 — the tag is a warning, not a filter.
 

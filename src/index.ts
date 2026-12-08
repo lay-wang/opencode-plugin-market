@@ -1,13 +1,18 @@
 import { Plugin } from "@opencode/plugin"
 import { Market } from "./rpc.js"
-import { localSpec, samePackage } from "./logic.js"
+import { localSpec, samePackage, search } from "./logic.js"
 import fs from "node:fs/promises"
 import { spawn } from "node:child_process"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
 const SELF = "plugin-market"
-const SOURCE = "https://www.opendock.net/zh/plugins-index.json"
+// OpenDock moved its index into the site repo as a snapshot; the old /zh/plugins-index.json now 404s.
+// Two hosts serve the same file: jsDelivr first, raw GitHub second, so one CDN having a bad day is not an outage.
+const SOURCES = [
+  "https://cdn.jsdelivr.net/gh/qunqin24/opendock@main/src/data/plugins.json",
+  "https://raw.githubusercontent.com/qunqin24/opendock/main/src/data/plugins.json",
+]
 const CACHE_MS = 12 * 60 * 60 * 1000
 // Bump when the shape of a cached entry changes, so an old cache is refetched instead of read.
 const CACHE_V = 3
@@ -48,11 +53,12 @@ const CATEGORY_LABELS: Record<string, string> = {
   git: "Git 与版本控制",
   agents: "智能体编排",
   tools: "工具与命令",
-  code: "代码智能",
+  lsp: "代码智能",
   observability: "可观测与分析",
   providers: "模型接入",
   notify: "通知与集成",
   ui: "界面与主题",
+  infra: "沙箱与基础设施",
   sandbox: "沙箱与基础设施",
   testing: "测试与质量",
   other: "其他",
@@ -117,51 +123,85 @@ const bareSpec = (spec: string) => spec.replace(/@[^@/]*$/, "")
 
 /* ---------- npm versions ---------- */
 
-const latestCache = new Map<string, { at: number; version: string | null }>()
+const latestCache = new Map<string, { at: number; version: string | null; repo: string | null }>()
 const LATEST_MS = 10 * 60 * 1000
 
-async function npmLatest(name: string): Promise<string | null> {
+/** `repository` from npm comes as a shorthand, a git URL or an object, depending on the package. */
+const repoUrl = (value: unknown): string | null => {
+  const url = typeof value === "string" ? value : (value as { url?: unknown } | undefined)?.url
+  if (typeof url !== "string") return null
+  const match = url.match(/github\.com[/:]([^/]+\/[^/#]+)/i)
+  return match ? `https://github.com/${match[1].replace(/\.git$/, "")}` : null
+}
+
+async function npmInfo(name: string): Promise<{ version: string | null; repo: string | null }> {
   const hit = latestCache.get(name)
-  if (hit && Date.now() - hit.at < LATEST_MS) return hit.version
+  if (hit && Date.now() - hit.at < LATEST_MS) return hit
   let version: string | null = null
+  let repo: string | null = null
   try {
     const res = await fetch(`https://registry.npmjs.org/${name.replace("/", "%2F")}/latest`, { signal: AbortSignal.timeout(5000) })
     if (res.ok) {
-      const body = (await res.json()) as { version?: unknown }
+      const body = (await res.json()) as { version?: unknown; repository?: unknown }
       if (typeof body.version === "string") version = body.version
+      repo = repoUrl(body.repository)
     }
   } catch {}
-  latestCache.set(name, { at: Date.now(), version })
-  return version
+  const next = { at: Date.now(), version, repo }
+  latestCache.set(name, next)
+  return next
 }
 
 /* ---------- catalog ---------- */
 
 async function readCatalog(): Promise<{ at: number; items: Entry[] }> {
+  let cached: { at: number; items: Entry[] } | undefined
   try {
-    const cached = JSON.parse(await fs.readFile(cachePath, "utf8"))
-    if (cached.v === CACHE_V && Date.now() - cached.at < CACHE_MS && Array.isArray(cached.items)) return cached
+    const value = JSON.parse(await fs.readFile(cachePath, "utf8"))
+    if (value.v === CACHE_V && Array.isArray(value.items)) cached = value
   } catch {}
-  const res = await fetch(SOURCE)
-  if (!res.ok) throw new Error(`插件目录下载失败：HTTP ${res.status}`)
-  const raw = (await res.json()) as Array<Record<string, unknown>>
-  const items: Entry[] = raw.map((entry) => ({
-    name: String(entry.name ?? ""),
-    title: String(entry.title ?? entry.name ?? ""),
-    description: String(entry.descriptionZh || entry.description || ""),
-    stars: Number(entry.stars ?? 0),
-    downloads: Number(entry.downloadsMonth ?? 0),
-    score: Number(entry.score ?? 0),
-    category: String(entry.category ?? ""),
-    opencode: (entry.opencode as string | null) ?? null,
-    health: String(entry.healthLevel ?? ""),
-    pushedAt: Date.parse(String(entry.pushedAt ?? "")) || 0,
-    keywords: Array.isArray(entry.keywords) ? entry.keywords.join(" ").toLowerCase() : "",
-  }))
-  const next = { v: CACHE_V, at: Date.now(), items }
-  await fs.mkdir(join(configDir, SELF), { recursive: true })
-  await fs.writeFile(cachePath, JSON.stringify(next))
-  return next
+  if (cached && Date.now() - cached.at < CACHE_MS) return cached
+  try {
+    return await downloadCatalog()
+  } catch (error) {
+    // The index has moved hosts once already. A stale catalog beats an empty page.
+    if (cached) return cached
+    throw error
+  }
+}
+
+async function downloadCatalog(): Promise<{ at: number; items: Entry[] }> {
+  let failure = ""
+  for (const source of SOURCES) {
+    try {
+      const res = await fetch(source, { signal: AbortSignal.timeout(20_000) })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const body = (await res.json()) as { plugins?: Array<Record<string, unknown>> }
+      const raw = Array.isArray(body) ? (body as Array<Record<string, unknown>>) : (body.plugins ?? [])
+      if (!raw.length) throw new Error("插件目录为空")
+      const items: Entry[] = raw.map((entry) => ({
+        name: String(entry.name ?? ""),
+        title: String(entry.title ?? entry.name ?? ""),
+        description: String(entry.descriptionZh || entry.description || ""),
+        stars: Number(entry.stars ?? 0),
+        downloads: Number(entry.downloadsMonth ?? 0),
+        score: Number(entry.score ?? 0),
+        category: String(entry.category ?? ""),
+        opencode: (entry.opencode as string | null) ?? null,
+        health: String(entry.healthLevel ?? ""),
+        pushedAt: Date.parse(String(entry.pushedAt ?? "")) || 0,
+        keywords: Array.isArray(entry.keywords) ? entry.keywords.join(" ").toLowerCase() : "",
+      }))
+      const next = { v: CACHE_V, at: Date.now(), items }
+      // A failed write costs the next start a download, nothing more.
+      await fs.mkdir(join(configDir, SELF), { recursive: true }).catch(() => {})
+      await fs.writeFile(cachePath, JSON.stringify(next)).catch(() => {})
+      return next
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error)
+    }
+  }
+  throw new Error(`插件目录下载失败：${failure}`)
 }
 
 const today = () => Math.floor(Date.now() / 86_400_000) * 86_400_000
@@ -175,16 +215,7 @@ const matches = (entry: Entry, filter: Filter) => {
   // Whole days, like the site: a date is in the window when its own day is, whatever the clock time now.
   if (filter.days && entry.pushedAt < today() - filter.days * 86_400_000) return false
   if (filter.minStars && entry.stars < filter.minStars) return false
-  const query = filter.query.trim().toLowerCase()
-  if (!query) return true
-  const label = (CATEGORY_LABELS[entry.category] ?? entry.category).toLowerCase()
-  return (
-    entry.name.toLowerCase().includes(query) ||
-    entry.title.toLowerCase().includes(query) ||
-    entry.description.toLowerCase().includes(query) ||
-    entry.keywords.includes(query) ||
-    label.includes(query)
-  )
+  return true
 }
 
 /* ---------- install ---------- */
@@ -294,11 +325,15 @@ export default Plugin.define({
       const { at, items } = await readCatalog()
       const installed = new Set((await specs()).filter((spec) => !spec.startsWith("-")).map(bareSpec))
       const isInstalled = (entry: Entry) => [...installed].some((spec) => samePackage(spec, entry.name))
-      const rows = items
+      // The category id is not what people type; index the label they see in the filter list instead.
+      const docs = items.map((entry) => ({ ...entry, label: CATEGORY_LABELS[entry.category] ?? entry.category }))
+      const query = filter.query.trim()
+      const rows = (query ? search(docs, query) : docs)
         .filter((entry) => matches(entry, filter))
         .filter((entry) => !filter.installed || isInstalled(entry))
-        .map((entry) => ({ ...entry, installed: isInstalled(entry) }))
-        .sort((a, b) => b.score - a.score)
+        .map(({ label, ...entry }) => ({ ...entry, installed: isInstalled(entry) }))
+      // With a query, the fuzzy order is the ranking. Without one, keep the site's composite score.
+      if (!query) rows.sort((a, b) => b.score - a.score)
 
       // Counts come from the whole catalog, as the site shows them, not from the current search.
       const count = (test: (entry: Entry) => boolean) => items.filter(test).length
@@ -365,7 +400,7 @@ export default Plugin.define({
       }
     }
 
-    /** Installed npm plugins with the version this server runs and the version npm publishes. */
+    /** Installed npm plugins with the version this server runs, the version npm publishes, and where its releases are. */
     const updates = async () => {
       const specsInstalled = (await specs()).filter((spec) => !spec.startsWith("-"))
       const runtime = await list()
@@ -375,7 +410,8 @@ export default Plugin.define({
           .filter(({ name }) => name && !localSpec(name))
           .map(async ({ spec, name }) => {
             const current = (find(runtime, spec)?.source.version as string | undefined) ?? null
-            return { name, current, latest: await npmLatest(name) }
+            const { version, repo } = await npmInfo(name)
+            return { name, current, latest: version, repo }
           }),
       )
       return { items }

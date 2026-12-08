@@ -38,8 +38,13 @@ const Name = {
 
 const Installed = {
   type: "object",
-  properties: { name: { type: "string" }, current: nullable("string"), latest: nullable("string") },
-  required: ["name", "current", "latest"],
+  properties: {
+    name: { type: "string" },
+    current: nullable("string"),
+    latest: nullable("string"),
+    repo: nullable("string"),
+  },
+  required: ["name", "current", "latest", "repo"],
   additionalProperties: false,
 } as const
 

@@ -1,6 +1,6 @@
 {
   "name": "opencode-plugin-market",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Plugin marketplace for the OpenCode desktop app: search the OpenDock catalog, then install, update and remove plugins without editing config or leaving the app.",
   "type": "module",
   "exports": {
@@ -15,41 +15,14 @@
     "docs"
   ],
   "keywords": [
-    "opencode",
     "opencode-plugin",
-    "opencode-plugins",
-    "opencode-desktop",
-    "opencode-market",
-    "plugin",
-    "plugins",
-    "plugin-manager",
-    "plugin-market",
-    "plugin-marketplace",
+    "opencode",
     "marketplace",
-    "market",
-    "store",
-    "catalog",
-    "registry",
-    "installer",
-    "plugin-installer",
-    "discovery",
-    "browse",
-    "extensions",
-    "addons",
-    "add-ons",
-    "package-manager",
-    "developer-tools",
-    "developer-experience",
-    "ai-agents",
-    "ai-coding-agent",
-    "coding-agent",
-    "llm",
-    "typescript",
-    "opendock",
+    "install plugin",
     "插件市场",
-    "插件管理",
     "插件商店",
-    "插件安装"
+    "插件管理",
+    "安装插件"
   ],
   "repository": {
     "type": "git",
@@ -63,7 +36,8 @@
     "test": "node test/logic.test.mjs"
   },
   "dependencies": {
-    "@opencode/plugin": "^2.2.1"
+    "@opencode/plugin": "^2.2.1",
+    "fuse.js": "^7.5.0"
   },
   "devDependencies": {
     "solid-js": "^1.9.0",
