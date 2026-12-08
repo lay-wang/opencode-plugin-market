@@ -1,5 +1,7 @@
-import { Command, Plugin, SettingsPage } from "@opencode/plugin/gui"
+import { Command, Plugin, SettingsPage, Slot } from "@opencode/plugin/gui"
+import { Schema } from "effect"
 import MarketPage from "./market"
+import ToggleView from "./toggle"
 
 export default Plugin.define({
   i18n: {
@@ -53,6 +55,16 @@ export default Plugin.define({
       changeShortcut: "Change",
       shortcutHint: "The shortcut is a host setting; this opens Settings › Shortcuts with the command listed.",
       checkFailed: "Update check failed: ",
+      toggle: "Plugins & Skills",
+      toggleCommand: "Switch plugins, or insert a skill",
+      plugins: "Plugins",
+      skills: "Skills",
+      fromPlugin: "provided by a plugin",
+      insert: "insert",
+      hint: "click one to add it to your prompt",
+      done: "Done",
+      showToggle: "Show the switch in the conversation",
+      showToggleDesc: "Adds a button to the session header that turns installed plugins on and off and inserts skills into the prompt.",
     },
     zh: {
       title: "插件市场",
@@ -103,9 +115,56 @@ export default Plugin.define({
       changeShortcut: "修改",
       shortcutHint: "快捷键由宿主管理，这里直接跳到设置里的快捷键页面。",
       checkFailed: "检查更新失败：",
+      toggle: "插件与技能",
+      toggleCommand: "开关插件，或插入技能",
+      plugins: "插件",
+      skills: "技能",
+      fromPlugin: "由插件提供",
+      insert: "插入",
+      hint: "点击插入到输入框",
+      done: "完成",
+      showToggle: "在对话界面显示开关",
+      showToggleDesc: "在会话标题栏加一个按钮，用来开关已安装的插件，并把技能插入输入框。",
     },
   },
   setup(ctx) {
+    // Global and kept across windows and restarts: whether the header button shows at all.
+    const header = ctx.storage.store("toggle", {
+      schema: Schema.Struct({ header: Schema.Boolean }),
+      initial: { header: true },
+    })
+    const shown = () => header.value?.header ?? true
+
+    const open = (screen: Parameters<typeof ToggleView>[0]["screen"]) =>
+      ctx.dialogs.open((dialog) => (
+        <ctx.ui.Dialog
+          title={ctx.t("toggle")}
+          size="x-large"
+          footer={
+            <ctx.ui.Button variant="contrast" onClick={dialog.close}>
+              {ctx.t("done")}
+            </ctx.ui.Button>
+          }
+        >
+          <ToggleView screen={screen} close={dialog.close} />
+        </ctx.ui.Dialog>
+      ))
+
+    // The function form is withdrawn while the switch is off, so the button appears and disappears without a reload.
+    ctx.add(Slot, () =>
+      shown()
+        ? {
+            at: "session.header" as const,
+            order: 10,
+            render: (input: { screen: Parameters<typeof ToggleView>[0]["screen"] }) => (
+              <ctx.ui.Tooltip value={ctx.t("toggle")}>
+                <ctx.ui.IconButton icon="sliders" size="small" label={ctx.t("toggle")} onClick={() => open(input.screen)} />
+              </ctx.ui.Tooltip>
+            ),
+          }
+        : undefined,
+    )
+
     ctx.add(SettingsPage, {
       id: "plugin-market",
       title: ctx.t("title"),
@@ -113,7 +172,7 @@ export default Plugin.define({
       // Bottom of the Settings nav, in the same group as About.
       group: "about",
       entries: [{ id: "plugin-market", title: ctx.t("title"), description: ctx.t("searchHint") }],
-      render: () => <MarketPage />,
+      render: () => <MarketPage toggle={header} />,
     })
     ctx.add(Command, {
       id: "open",
@@ -125,6 +184,20 @@ export default Plugin.define({
       section: "navigation",
       bind: "mod+shift+m",
       run: () => ctx.layout.settings("plugin-market"),
+    })
+    // Reachable when the header button is switched off.
+    ctx.add(Command, {
+      id: "toggle",
+      get title() {
+        return ctx.t("toggle")
+      },
+      description: ctx.t("toggleCommand"),
+      keywords: "toggle plugin 开关 插件 技能 skill",
+      section: "navigation",
+      run: () => {
+        const screen = ctx.screen.current()
+        if (screen) open(screen)
+      },
     })
   },
 })

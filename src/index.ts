@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { Market } from "./rpc.js"
-import { localSpec, samePackage, search } from "./logic.js"
+import { addEntry, core, localSpec, pluginsOf, removeEntry, samePackage, search } from "./logic.js"
 import fs from "node:fs/promises"
 import { spawn } from "node:child_process"
 import { homedir } from "node:os"
@@ -34,6 +34,24 @@ type Entry = {
   keywords: string
 }
 
+type ToggleRow = {
+  id: string
+  label: string
+  version: string | null
+  description: string
+  enabled: boolean
+  status: "active" | "failed" | "off"
+  error: string | null
+  toggleable: boolean
+}
+
+type SkillRow = {
+  id: string
+  name: string
+  description: string
+  source: "file" | "plugin" | "builtin"
+}
+
 type Filter = {
   query: string
   installed: boolean
@@ -64,7 +82,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   other: "其他",
 }
 
-/* ---------- config, read-only ---------- */
+/* ---------- config, read and written ---------- */
 
 const configPath = async (): Promise<string | null> => {
   for (const name of ["opencode.jsonc", "opencode.json"]) {
@@ -77,49 +95,34 @@ const configPath = async (): Promise<string | null> => {
   return null
 }
 
-// Comments and strings are skipped so the scanner never trips on a URL or a quote in a comment.
-function stripJsonc(src: string): string {
-  let out = ""
-  for (let i = 0; i < src.length; ) {
-    const c = src[i]
-    if (c === '"') {
-      let j = i + 1
-      while (j < src.length) {
-        if (src[j] === "\\") j += 2
-        else if (src[j] === '"') {
-          j++
-          break
-        } else j++
-      }
-      out += src.slice(i, j)
-      i = j
-      continue
-    }
-    if (c === "/" && src[i + 1] === "/") {
-      while (i < src.length && src[i] !== "\n") i++
-      continue
-    }
-    if (c === "/" && src[i + 1] === "*") {
-      const end = src.indexOf("*/", i + 2)
-      i = end < 0 ? src.length : end + 2
-      continue
-    }
-    out += c
-    i++
-  }
-  return out
-}
-
-function pluginsOf(src: string): unknown[] {
-  try {
-    const config = JSON.parse(stripJsonc(src))
-    return Array.isArray(config?.plugins) ? config.plugins : []
-  } catch {
-    return []
-  }
-}
-
 const bareSpec = (spec: string) => spec.replace(/@[^@/]*$/, "")
+
+const stable = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`
+  if (value && typeof value === "object")
+    return `{${Object.keys(value as object)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stable((value as Record<string, unknown>)[k])}`)
+      .join(",")}}`
+  return JSON.stringify(value) ?? "null"
+}
+
+/**
+ * Writes only when the edit parses back to exactly the intended array, and keeps the previous file as a backup.
+ * An entry placed in the wrong spot, or a dropped bracket, would take every plugin with it.
+ */
+async function patchConfig(edit: (src: string) => string, expect: (before: unknown[]) => unknown[]): Promise<void> {
+  const path = await configPath()
+  if (!path) throw new Error("找不到 opencode 配置文件")
+  const before = await fs.readFile(path, "utf8")
+  const after = edit(before)
+  if (after === before) return
+  const sorted = (entries: unknown[]) => entries.map(stable).sort()
+  if (JSON.stringify(sorted(pluginsOf(after))) !== JSON.stringify(sorted(expect(pluginsOf(before)))))
+    throw new Error("改写后的配置校验失败，已放弃写入")
+  await fs.writeFile(`${path}.toggle-backup`, before)
+  await fs.writeFile(path, after)
+}
 
 /* ---------- npm versions ---------- */
 
@@ -439,9 +442,125 @@ export default Plugin.define({
       }
     }
 
-    // install, uninstall and update all rewrite the same config through the CLI. One at a time, or two writes interleave.
+    /** Package name -> one-line description, from the catalog this plugin already downloads. */
+    const describeFrom = async () => {
+      const about = new Map<string, string>()
+      try {
+        for (const entry of (await readCatalog()).items) about.set(entry.name, entry.description)
+      } catch {
+        // Descriptions are decoration; a catalog outage must not hide the plugin list.
+      }
+      const byLeaf = new Map<string, string>()
+      const ambiguous = new Set<string>()
+      for (const [name, text] of about) {
+        const leaf = core(bareSpec(name))
+        if (byLeaf.has(leaf)) ambiguous.add(leaf)
+        else byLeaf.set(leaf, text)
+      }
+      return (spec: string) => {
+        const leaf = core(bareSpec(spec))
+        return about.get(bareSpec(spec)) ?? (ambiguous.has(leaf) ? "" : (byLeaf.get(leaf) ?? ""))
+      }
+    }
+
+    /**
+     * Every entry in `plugins[]`, including the `-id` lines that disable one and specs that are only a local path.
+     * This is the list the market's Discover/Installed tabs cannot show, because those only know catalog packages.
+     */
+    const toggles = async () => {
+      const path = await configPath()
+      const src = path ? await fs.readFile(path, "utf8") : ""
+      const raw = (pluginsOf(src) as unknown[])
+        .map((entry) =>
+          typeof entry === "string"
+            ? entry
+            : typeof (entry as { package?: unknown })?.package === "string"
+              ? (entry as { package: string }).package
+              : "",
+        )
+        .filter(Boolean) as string[]
+
+      const runtime = await list()
+      const disabled = new Map<string, string>()
+      for (const spec of raw) if (spec.startsWith("-")) disabled.set(spec.slice(1), spec)
+      const describe = await describeFrom()
+
+      const plugins: ToggleRow[] = []
+      for (const spec of raw) {
+        if (spec.startsWith("-")) continue
+        const match = find(runtime, spec)
+        // A disabled plugin has no runtime entry, so its "-id" line is the only link to it.
+        const id = match?.id ?? [...disabled.keys()].find((d) => bareSpec(spec) === d || bareSpec(spec).endsWith(d)) ?? (bareSpec(spec).split("/").pop() ?? spec)
+        if (id === SELF || id === "opencode-plugin-market") continue
+        const off = disabled.get(id)
+        plugins.push({
+          id,
+          label: match?.id ?? id,
+          version: (match?.source.version as string | undefined) ?? null,
+          description: describe(spec),
+          enabled: !off,
+          status: off ? "off" : match?.state.status === "active" ? "active" : "failed",
+          error: match?.state.error ?? null,
+          toggleable: Boolean(match) || Boolean(off),
+        })
+        if (off) disabled.delete(id)
+      }
+      for (const [id, spec] of disabled) {
+        if (id === SELF || id === "opencode-plugin-market") continue
+        plugins.push({
+          id,
+          label: id,
+          version: null,
+          description: describe(spec.slice(1)),
+          enabled: false,
+          status: "off",
+          error: null,
+          toggleable: true,
+        })
+      }
+
+      const res = await ctx.skill.list()
+      const skills = ((Array.isArray(res) ? res : ((res as { data?: unknown[] })?.data ?? [])) as Array<{
+        id: string
+        name: string
+        description?: string
+        path: string
+      }>)
+        .filter((skill) => skill.description)
+        .map((skill) => ({
+          id: skill.id,
+          name: skill.name,
+          description: skill.description ?? "",
+          source: (skill.path.startsWith("/builtin") ? "builtin" : skill.path.includes("/node_modules/") ? "plugin" : "file") as SkillRow["source"],
+        }))
+
+      return { plugins, skills }
+    }
+
+    // The config write returns before the server reloads plugins, so read the list again until it agrees.
+    const settleById = async (id: string, enabled: boolean) => {
+      const deadline = Date.now() + 6000
+      while (Date.now() < deadline) {
+        if ((await list()).some((plugin) => plugin.id === id) === enabled) return
+        await new Promise((resolve) => setTimeout(resolve, 200))
+      }
+    }
+
+    const setEnabled = async (input: { id: string; enabled: boolean }) => {
+      try {
+        const entry = `-${input.id}`
+        if (input.enabled) await patchConfig((src) => removeEntry(src, entry), (before) => before.filter((e) => e !== entry))
+        else await patchConfig((src) => (pluginsOf(src).includes(entry) ? src : addEntry(src, entry)), (before) => [...before, entry])
+        await settleById(input.id, input.enabled)
+        return { ok: true, error: null }
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+
+    // install, uninstall, update and a plugin switch all rewrite the same config. One at a time, or two writes interleave.
     let mutating = false
-    const busy = { ok: false, error: "已有安装、卸载或更新正在进行中，请稍等" }
+    const busy = { ok: false, error: "已有安装、卸载、更新或开关正在进行中，请稍等" }
     const once = <I, R>(run: (input: I) => Promise<R>, idle: R) => async (input: I) => {
       if (mutating) return idle
       mutating = true
@@ -455,9 +574,11 @@ export default Plugin.define({
     await ctx.rpc.register(Market, {
       market,
       updates,
+      toggles,
       install: once(install, busy),
       uninstall: once(uninstall, busy),
       update: once(update, busy),
+      setEnabled: once(setEnabled, busy),
     })
   },
 })

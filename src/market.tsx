@@ -33,7 +33,9 @@ const PAGE = 50
 const compact = (value: number) =>
   value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}m` : value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value)
 
-export default function MarketPage() {
+export default function MarketPage(props: {
+  toggle: { readonly value: { header: boolean } | undefined; set(next: { header: boolean }): void }
+}) {
   const ctx = usePlugin()
   const [query, setQuery] = createSignal("")
   const [installedOnly, setInstalledOnly] = createSignal(false)
@@ -308,6 +310,15 @@ export default function MarketPage() {
         <ctx.ui.Button size="small" variant="ghost" onClick={() => ctx.layout.settings("shortcuts")}>
           {ctx.t("changeShortcut")}
         </ctx.ui.Button>
+      </div>
+
+      <div style={{ "max-width": "560px", "margin-bottom": "16px" }}>
+        <ctx.ui.Switch
+          label={ctx.t("showToggle")}
+          description={ctx.t("showToggleDesc")}
+          checked={props.toggle.value?.header ?? true}
+          onChange={(next) => props.toggle.set({ header: next })}
+        />
       </div>
 
       <div style={{ display: "flex", gap: "8px", "align-items": "flex-end", "margin-bottom": "6px" }}>

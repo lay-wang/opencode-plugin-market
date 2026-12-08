@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { localSpec, newer, samePackage, search } from "../src/logic.ts"
+import { addEntry, localSpec, newer, pluginsOf, removeEntry, samePackage, search } from "../src/logic.ts"
 
 const cases = [
   ["newer: a patch ahead", newer("0.49.45", "0.49.42"), true],
@@ -46,3 +46,34 @@ const { keywords } = JSON.parse(readFileSync(new URL("../package.json", import.m
 assert.ok(keywords.includes("opencode-plugin"), "opencode-plugin keyword is how OpenDock finds the package")
 assert.ok(keywords.length <= 8, `OpenDock drops keywords after the 8th, found ${keywords.length}`)
 console.log("keywords: discovery + cap checks passed")
+
+// Switching a plugin off rewrites the user's config, so the edits are checked against the formats people actually write.
+const multi = `{
+  // a comment with "quotes" and a url https://x.dev/a
+  "plugins": [
+    "opencode-seatbelt",
+    "@scope/thing@latest"
+  ],
+  "model": "x"
+}
+`
+const added = addEntry(multi, "-thing")
+assert.deepEqual(pluginsOf(added), ["opencode-seatbelt", "@scope/thing@latest", "-thing"], "add: appended last, after its package")
+assert.match(added, /"plugins": \[\n {4}"opencode-seatbelt",/, "add: existing indentation kept")
+assert.match(added, /a url https:\/\/x\.dev\/a/, "add: comments untouched")
+assert.equal(removeEntry(added, "-thing"), multi, "remove: restores the file byte for byte")
+
+const inline = `{"plugins": ["a", "b"], "theme": "dark"}`
+assert.equal(addEntry(inline, "-b"), `{"plugins": ["a", "b", "-b"], "theme": "dark"}`, "add: one-line array stays one line")
+assert.equal(removeEntry(`{"plugins": ["a", "b", "-b"]}`, "-b"), `{"plugins": ["a", "b"]}`, "remove: one-line trailing entry")
+
+// Dropping the last element must not leave the previous line's comma in front of `]`.
+assert.equal(
+  removeEntry(`{\n  "plugins": [\n    "a",\n    "b"\n  ]\n}\n`, "b"),
+  `{\n  "plugins": [\n    "a"\n  ]\n}\n`,
+  "remove: last element takes its line and the dangling comma",
+)
+assert.equal(removeEntry(multi, "-absent"), multi, "remove: an absent entry changes nothing")
+assert.throws(() => addEntry(`{"theme": "dark"}`, "-x"), /plugins/, "add: no plugins array is an error, not a silent write")
+console.log("config: plugin switch edits round-trip")
+

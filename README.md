@@ -3,9 +3,9 @@
 [![npm](https://img.shields.io/npm/v/opencode-plugin-market)](https://www.npmjs.com/package/opencode-plugin-market)
 [![license](https://img.shields.io/npm/l/opencode-plugin-market)](LICENSE)
 
-**A plugin marketplace inside the OpenCode desktop app.** Browse 2,900+ plugins, search them, filter them, and install or remove them without leaving the app or editing a config file.
+**A plugin marketplace inside the OpenCode desktop app.** Browse 2,900+ plugins, search them, filter them, install or remove them, and turn any of them on or off from the conversation, without leaving the app or editing a config file.
 
-The desktop app can list what you already have, but there is no way to *discover* plugins: no catalog, no search, no install button. This adds that page under **Settings › Plugin Market**.
+The desktop app can list what you already have, but there is no way to *discover* plugins: no catalog, no search, no install button. This adds that page under **Settings › Plugin Market**, plus a switch icon in the session header that reaches the plugins the market itself cannot list, such as ones loaded from a local directory.
 
 ![Settings › Plugin Market](docs/settings.jpg)
 
@@ -24,17 +24,21 @@ Open **Settings › Plugin Market**. The catalog loads on first open and is cach
 - **Install** runs `opencode plugin add <name>`; **Uninstall** runs `opencode plugin remove <spec>`.
 - The page waits until the server has actually loaded or dropped the plugin, so it never shows a stale state.
 - A plugin that installs but fails to load is reported with its error instead of silently appearing installed — the usual failure is a V1 plugin that only exports named symbols instead of a default plugin definition.
+- **Switch plugins on and off** from the header icon: every entry in your config gets a switch, including the ones with no UI of their own and the ones the catalog does not know. Disabling writes `"-<id>"` to the end of `plugins[]`, applied on the spot and kept across restarts; the file keeps its formatting and comments, and nothing is written unless it re-parses to exactly the intended change.
+- **Insert a skill** into the prompt from the same list: click one and `@skill-id` is appended and focused.
+- The header icon can be hidden in **Settings › Plugin Market** (it is on by default) and reached through the command palette instead.
 
 ## Requirements
 
 - OpenCode desktop 2.2 or newer.
-- Network access to `www.opendock.net` for the catalog.
+- Network access to jsDelivr or GitHub for the catalog.
 
 ## Notes
 
 - The catalog is OpenDock's published snapshot, `src/data/plugins.json` in [qunqin24/opendock](https://github.com/qunqin24/opendock), fetched from jsDelivr with raw GitHub as the fallback. A stale cached copy is used when both are unreachable. The refresh button re-fetches it immediately.
 - **Installing a plugin runs third-party code inside your OpenCode server, with your privileges.** Nothing in this catalog is reviewed. Every install asks for confirmation, naming the package, the registry and the file it writes.
-- The plugin only calls the `opencode plugin` CLI, exactly the command you would type. It does not rewrite your configuration by itself.
+- The plugin only calls the `opencode plugin` CLI for installs, updates and removals, exactly the command you would type. The switch writes the `"-id"` line itself, because the CLI has no command for disabling.
+- This package now includes what `opencode-plugin-toggle` did. Having both installed shows two header icons, and the older package is deprecated; remove it from your `plugins` array.
 - V1 plugins are tagged in the list. They will fail to load on OpenCode 2 — the tag is a warning, not a filter.
 
 ## Development
@@ -45,6 +49,22 @@ npm run build     # bundles the GUI into dist/gui-experimental.cjs
 ```
 
 Point `plugins` in `~/.config/opencode/opencode.jsonc` at this directory to load it from source.
+
+## Releasing
+
+Publishing is done by hand, so the tarball on npm is exactly what the tag points at.
+
+```sh
+npm test && npm run build
+git commit -am "…" && git tag -a v0.2.3 -m "0.2.3"
+git push origin main v0.2.3
+npm publish --access public --registry=https://registry.npmjs.org
+```
+
+- `--registry` is required: the machine's default is a read-only mirror (`npmmirror`), and publishing there fails with `ENEEDAUTH`.
+- npm asks for a one-time password from the authenticator. Pass `--otp=123456` to skip the prompt.
+- A `PUT 202` means "being processed" — the version shows up in `npm view` a minute or two later.
+- Tags are a record only. There is no CI publisher, and no provenance signature on these builds.
 
 ## License
 

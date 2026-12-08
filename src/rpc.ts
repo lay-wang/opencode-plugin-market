@@ -48,6 +48,34 @@ const Installed = {
   additionalProperties: false,
 } as const
 
+const ToggleRow = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    label: { type: "string" },
+    version: { anyOf: [{ type: "string" }, { type: "null" }] },
+    description: { type: "string" },
+    enabled: { type: "boolean" },
+    status: { type: "string" },
+    error: { anyOf: [{ type: "string" }, { type: "null" }] },
+    toggleable: { type: "boolean" },
+  },
+  required: ["id", "label", "version", "description", "enabled", "status", "error", "toggleable"],
+  additionalProperties: false,
+} as const
+
+const SkillRow = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    name: { type: "string" },
+    description: { type: "string" },
+    source: { type: "string" },
+  },
+  required: ["id", "name", "description", "source"],
+  additionalProperties: false,
+} as const
+
 export const Market = Rpc.define({
   id: "plugin-market",
   methods: {
@@ -131,6 +159,27 @@ export const Market = Rpc.define({
       },
     },
     update: { input: Name, output: Result },
+    toggles: {
+      input: { type: "object", properties: {}, required: [], additionalProperties: false },
+      output: {
+        type: "object",
+        properties: {
+          plugins: { type: "array", items: ToggleRow },
+          skills: { type: "array", items: SkillRow },
+        },
+        required: ["plugins", "skills"],
+        additionalProperties: false,
+      },
+    },
+    setEnabled: {
+      input: {
+        type: "object",
+        properties: { id: { type: "string" }, enabled: { type: "boolean" } },
+        required: ["id", "enabled"],
+        additionalProperties: false,
+      },
+      output: Result,
+    },
   },
   events: {},
 })
