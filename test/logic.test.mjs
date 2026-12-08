@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { addEntry, localSpec, matches, newer, pluginsOf, removeEntry, samePackage, search, sortRows } from "../src/logic.ts"
+import { addEntry, disableIndex, errorText, localSpec, matches, newer, offLine, pluginsOf, removeEntry, samePackage, search, sortRows } from "../src/logic.ts"
 
 const cases = [
   ["newer: a patch ahead", newer("0.49.45", "0.49.42"), true],
@@ -71,6 +71,24 @@ assert.equal(matches({ ...fresh, surfaces: ["server", "tui"] }, { ...filter, ope
 assert.equal(matches({ ...fresh, surfaces: ["gui"] }, { ...filter, opencode: "v2" }, now), true, "filter: a GUI extension is compatible")
 assert.equal(matches({ ...fresh, surfaces: [] }, { ...filter, opencode: "v2" }, now), false, "filter: no declared surface is not compatible")
 console.log("sort and filter checks passed")
+
+// The pairing behind the switch list: a "-" line may spell the plugin as the runtime id, as the package, or with a
+// version, while the package line may not. Each of these has been seen in a real config.
+const off = disableIndex(["opencode-tavily", "-tavily"])
+assert.equal(offLine(off, "opencode-tavily"), "-tavily", "disable: id line pairs with the package")
+assert.equal(offLine(off, "tavily"), "-tavily", "disable: the id itself still pairs")
+const versioned = disableIndex(["@scope/thing", "-@scope/thing@1.2.3"])
+assert.equal(offLine(versioned, "@scope/thing"), "-@scope/thing@1.2.3", "disable: versioned line pairs")
+assert.equal(offLine(versioned, "thing"), "-@scope/thing@1.2.3", "disable: scoped id pairs")
+assert.equal(offLine(disableIndex(["opencode-seatbelt"]), "opencode-seatbelt"), undefined, "disable: none is not a match")
+console.log("disable pairing checks passed")
+
+// Errors arrive as keys, sometimes with detail from the tool that failed; raw CLI output must pass through.
+const t = (key) => (key === "err.busy" ? "busy" : key === "err.catalogFailed" ? "catalog failed:" : key)
+assert.equal(errorText("err.busy", t), "busy", "error: key is translated")
+assert.equal(errorText("err.catalogFailed HTTP 500", t), "catalog failed: HTTP 500", "error: detail survives")
+assert.equal(errorText("npm ERR! 404", t), "npm ERR! 404", "error: raw output is not translated")
+
 
 // OpenDock discovers plugins by this keyword and keeps only the first 8 keywords, so both rules are load-bearing.
 const { keywords } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))

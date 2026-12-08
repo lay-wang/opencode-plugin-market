@@ -6,6 +6,40 @@ export const scopeOf = (name: string) => (name.startsWith("@") ? name.split("/")
 /** Name with the scope and an `opencode-` prefix removed. */
 export const core = (name: string) => name.replace(/^@[^/]+\//, "").replace(/^opencode-/, "")
 
+/** The package part of a spec: `@scope/name@1.2.3` becomes `@scope/name`. */
+export const bareSpec = (spec: string) => spec.replace(/@[^@/]*$/, "")
+
+/**
+ * A `-id` line may spell the plugin as the id the runtime gave it (`-tavily`), as the package (`-opencode-tavily`),
+ * or with a version (`-@scope/thing@1.2.3`), while the package line may use any of those too. One index, every
+ * spelling, so the two can be paired without guessing which one the writer chose.
+ */
+export function disableIndex(specs: readonly string[]): Map<string, string> {
+  const index = new Map<string, string>()
+  for (const line of specs) {
+    if (!line.startsWith("-")) continue
+    const inner = line.slice(1)
+    index.set(inner, line)
+    index.set(bareSpec(inner), line)
+    index.set(core(bareSpec(inner)), line)
+  }
+  return index
+}
+
+/** The `-id` line that switches this package off, under any of the spellings `disableIndex` knows. */
+export const offLine = (index: Map<string, string>, spec: string) =>
+  index.get(spec) ?? index.get(bareSpec(spec)) ?? index.get(core(bareSpec(spec)))
+
+/**
+ * Server errors are `err.*` keys, sometimes followed by detail from the tool that failed (`err.catalogFailed HTTP 500`).
+ * Anything else is raw output from the CLI and is shown as it came.
+ */
+export const errorText = (text: string, t: (key: string) => string) => {
+  if (!text.startsWith("err.")) return text
+  const [key, ...rest] = text.split(" ")
+  return [t(key), ...rest].join(" ")
+}
+
 /**
  * Two names for the same package: identical, or the same scope with the same name once the `opencode-` prefix is
  * dropped. A different scope is a different package, never a match.

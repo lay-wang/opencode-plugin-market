@@ -1,7 +1,7 @@
 import { For, Show, createSignal, onMount } from "solid-js"
 import { usePlugin } from "@opencode/plugin/gui"
 import { Market } from "./rpc"
-import { newer, samePackage } from "./logic"
+import { errorText, newer, samePackage } from "./logic"
 import type { SortDir, SortField } from "./logic"
 
 type Entry = {
@@ -46,9 +46,6 @@ const PAGE = 50
 
 const compact = (value: number) =>
   value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}m` : value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value)
-
-/** Server messages are `err.*` keys; anything else is raw output from the CLI and is shown as it came. */
-const message = (text: string, t: (key: string) => string) => (text.startsWith("err.") ? t(text) : text)
 
 export default function MarketPage(props: {
   toggle: { readonly value: { header: boolean } | undefined; set(next: { header: boolean }): void }
@@ -171,7 +168,7 @@ export default function MarketPage(props: {
     setUpdating(name)
     try {
       const result = await ctx.client.rpc(Market).update({ name })
-      setError(result.ok ? null : (result.error ? message(result.error, ctx.t) : ctx.t("failed")))
+      setError(result.ok ? null : (result.error ? errorText(result.error, ctx.t) : ctx.t("failed")))
       await refreshUpdates()
       await load()
     } catch (e) {
@@ -248,7 +245,7 @@ export default function MarketPage(props: {
       const result = install
         ? await ctx.client.rpc(Market).install({ name: entry.name })
         : await ctx.client.rpc(Market).uninstall({ name: entry.name })
-      setError(result.ok ? null : (result.error ? message(result.error, ctx.t) : ctx.t("failed")))
+      setError(result.ok ? null : (result.error ? errorText(result.error, ctx.t) : ctx.t("failed")))
       await load()
       await refreshUpdates()
     } catch (e) {

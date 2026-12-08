@@ -2,6 +2,7 @@ import { For, Show, createSignal, onMount } from "solid-js"
 import { usePlugin } from "@opencode/plugin/gui"
 import type { SessionScreen } from "@opencode/plugin/gui"
 import { Market } from "./rpc"
+import { errorText } from "./logic"
 
 type PluginRow = {
   id: string
@@ -51,7 +52,7 @@ export default function ToggleView(props: { screen: SessionScreen; close: () => 
     setBusy(id)
     try {
       const result = await ctx.client.rpc(Market).setEnabled({ id, enabled })
-      setError(result.ok ? null : (result.error ?? ctx.t("failed")))
+      setError(result.ok ? null : (result.error ? errorText(result.error, ctx.t) : ctx.t("failed")))
       await load()
     } catch (e) {
       setError(String(e))
@@ -96,7 +97,7 @@ export default function ToggleView(props: { screen: SessionScreen; close: () => 
     setBusy(plugin.id)
     try {
       const result = await ctx.client.rpc(Market).removeSpec({ spec: plugin.spec, id: plugin.id })
-      setError(result.ok ? null : (result.error ?? ctx.t("failed")))
+      setError(result.ok ? null : (result.error ? errorText(result.error, ctx.t) : ctx.t("failed")))
       await load()
     } catch (e) {
       setError(String(e))

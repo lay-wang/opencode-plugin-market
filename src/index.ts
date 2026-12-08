@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { Market } from "./rpc.js"
-import { addEntry, core, desktop, localSpec, matches, pluginsOf, removeEntry, samePackage, search, sortRows } from "./logic.js"
+import { addEntry, bareSpec, core, desktop, disableIndex, localSpec, matches, offLine, pluginsOf, removeEntry, samePackage, search, sortRows } from "./logic.js"
 import type { Filters, SortDir, SortField } from "./logic.js"
 import fs from "node:fs/promises"
 import { spawn } from "node:child_process"
@@ -119,8 +119,6 @@ const configPaths = async (): Promise<string[]> => {
   return paths
 }
 
-const bareSpec = (spec: string) => spec.replace(/@[^@/]*$/, "")
-
 const stable = (value: unknown): string => {
   if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`
   if (value && typeof value === "object")
@@ -204,18 +202,22 @@ async function npmInfo(name: string): Promise<{ version: string | null; repo: st
 
 /* ---------- catalog ---------- */
 
+// 2.6MB of JSON, parsed again by every dialog open; the plugin only needs the file read when the day turns.
+let memo: Catalog | undefined
+
 async function readCatalog(): Promise<Catalog> {
+  if (memo && Date.now() - memo.at < CACHE_MS) return memo
   let cached: Catalog | undefined
   try {
     const value = JSON.parse(await fs.readFile(cachePath, "utf8"))
     if (value.v === CACHE_V && Array.isArray(value.items)) cached = value
   } catch {}
-  if (cached && Date.now() - cached.at < CACHE_MS) return cached
+  if (cached && Date.now() - cached.at < CACHE_MS) return (memo = cached)
   try {
-    return await downloadCatalog()
+    return (memo = await downloadCatalog())
   } catch (error) {
     // The index has moved hosts once already. A stale catalog beats an empty page.
-    if (cached) return cached
+    if (cached) return (memo = cached)
     throw error
   }
 }
@@ -581,13 +583,7 @@ export default Plugin.define({
       const raw = (await specs()).slice()
 
       const runtime = await list()
-      // Both spellings, because the "-" line may carry a version and the package line may not.
-      const off = new Map<string, string>()
-      for (const spec of raw) {
-        if (!spec.startsWith("-")) continue
-        off.set(spec.slice(1), spec)
-        off.set(bareSpec(spec.slice(1)), spec)
-      }
+      const off = disableIndex(raw)
       const describe = await describeFrom()
       const used = new Set<string>()
 
@@ -596,7 +592,7 @@ export default Plugin.define({
         if (spec.startsWith("-")) continue
         const match = find(runtime, spec)
         // A disabled plugin has no runtime entry, so its "-id" line is the only link to it.
-        const offSpec = off.get(spec) ?? off.get(bareSpec(spec))
+        const offSpec = offLine(off, spec)
         if (offSpec) used.add(offSpec)
         const id = match?.id ?? core(bareSpec(spec))
         if (id === SELF || id === "opencode-plugin-market") continue
@@ -663,17 +659,26 @@ export default Plugin.define({
      */
     const removeSpec = async (input: { spec: string; id: string }) => {
       try {
-        const path = await fileWith(input.spec)
-        if (!path) throw new Error("err.notConfigured")
-        await patchConfig(path, (src) => removeEntry(src, input.spec), (before) => before.filter((entry) => entry !== input.spec))
+        // The market's own row is hidden from the list; the call itself has to refuse too.
+        if (input.id === SELF || input.id === "opencode-plugin-market") throw new Error("err.self")
+        if (core(bareSpec(input.spec.replace(/^-/, ""))) === SELF) throw new Error("err.self")
+        // Both files may list the same package; the app merges them, so one file is not enough to remove it.
+        let removed = false
+        for (const path of await configPaths()) {
+          if (!(pluginsOf(await fs.readFile(path, "utf8")) as unknown[]).includes(input.spec)) continue
+          await patchConfig(path, (src) => removeEntry(src, input.spec), (before) => before.filter((entry) => entry !== input.spec))
+          removed = true
+        }
+        if (!removed) throw new Error("err.notConfigured")
         // A disabled plugin leaves a "-id" line behind, in either spelling; removing the plugin takes it with it.
         const lines = new Set([`-${input.spec}`, `-${input.id}`, `-${bareSpec(input.spec)}`])
         for (const off of lines) {
-          const offPath = await fileWith(off)
-          if (!offPath) continue
-          await patchConfig(offPath, (src) => removeEntry(src, off), (before) => before.filter((entry) => entry !== off))
+          for (const path of await configPaths()) {
+            if (!(pluginsOf(await fs.readFile(path, "utf8")) as unknown[]).includes(off)) continue
+            await patchConfig(path, (src) => removeEntry(src, off), (before) => before.filter((entry) => entry !== off))
+          }
         }
-        await settle(input.spec, false, 20_000)
+        await settle(input.spec, false, 5_000)
         return { ok: true, error: null }
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) }
