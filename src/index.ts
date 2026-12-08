@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { Market } from "./rpc.js"
-import { addEntry, core, localSpec, matches, pluginsOf, removeEntry, samePackage, search, sortRows } from "./logic.js"
+import { addEntry, core, desktop, localSpec, matches, pluginsOf, removeEntry, samePackage, search, sortRows } from "./logic.js"
 import type { Filters, SortDir, SortField } from "./logic.js"
 import fs from "node:fs/promises"
 import { spawn } from "node:child_process"
@@ -16,7 +16,7 @@ const SOURCES = [
 ]
 const CACHE_MS = 12 * 60 * 60 * 1000
 // Bump when the shape of a cached entry changes, so an old cache is refetched instead of read.
-const CACHE_V = 4
+const CACHE_V = 5
 
 const configDir = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "opencode")
 const cachePath = join(configDir, SELF, ".catalog.json")
@@ -38,6 +38,7 @@ type Entry = {
   label: string
   labelZh: string
   opencode: string | null
+  surfaces: string[]
   health: string
   pushedAt: number
   createdAt: number
@@ -258,6 +259,7 @@ async function downloadCatalog(): Promise<Catalog> {
           category,
           ...labels(category),
           opencode: (entry.opencode as string | null) ?? null,
+          surfaces: Array.isArray(entry.surfaces) ? entry.surfaces.map(String) : [],
           health: String(entry.healthLevel ?? ""),
           pushedAt: time(entry.pushedAt),
           createdAt: time(entry.createdAt),
@@ -420,9 +422,13 @@ export default Plugin.define({
             danger: count((entry) => entry.health === "danger"),
           },
           opencode: {
-            v2: count((entry) => entry.opencode === "v2" || entry.opencode === "both"),
+            // What the page's "runs here" option means: this API version, and a surface the desktop app can load.
+            v2: count((entry) => (entry.opencode === "v2" || entry.opencode === "both") && desktop(entry.surfaces)),
             v1: count((entry) => entry.opencode === "v1" || entry.opencode === "both"),
             none: count((entry) => entry.opencode === null),
+          },
+          host: {
+            tui: count((entry) => !desktop(entry.surfaces)),
           },
           days: {
             d1: count((entry) => entry.pushedAt >= today() - 1 * 86_400_000),

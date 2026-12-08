@@ -52,7 +52,7 @@ assert.deepEqual(sortRows(rows, "stars", "desc").map((row) => row.name), ["b", "
 assert.deepEqual(rows.map((row) => row.name), ["a", "b", "c"], "sort: the input is not reordered")
 
 const now = Date.parse("2026-12-08T12:00:00Z")
-const base = { category: "tools", health: "ok", opencode: "v2", stars: 50 }
+const base = { category: "tools", health: "ok", opencode: "v2", surfaces: ["server"], stars: 50 }
 const filter = { category: null, health: null, opencode: null, days: null, minStars: null, hidden: [], only: null }
 const fresh = { ...base, name: "fresh", pushedAt: now - 3_600_000 }
 const stale = { ...base, name: "stale", pushedAt: now - 200 * 86_400_000 }
@@ -65,6 +65,11 @@ assert.equal(matches(fresh, { ...filter, only: ["fresh"] }, now), true, "filter:
 assert.equal(matches(fresh, { ...filter, opencode: "v2" }, now), true, "filter: v2 runs here")
 assert.equal(matches({ ...fresh, opencode: "v1" }, { ...filter, opencode: "v2" }, now), false, "filter: v1 is not compatible")
 assert.equal(matches({ ...fresh, opencode: "both" }, { ...filter, opencode: "v2" }, now), true, "filter: both is compatible")
+// A TUI-only sidebar declares v2 and still has nothing the desktop app can render.
+assert.equal(matches({ ...fresh, surfaces: ["tui"] }, { ...filter, opencode: "v2" }, now), false, "filter: TUI-only is not compatible")
+assert.equal(matches({ ...fresh, surfaces: ["server", "tui"] }, { ...filter, opencode: "v2" }, now), true, "filter: server and TUI is compatible")
+assert.equal(matches({ ...fresh, surfaces: ["gui"] }, { ...filter, opencode: "v2" }, now), true, "filter: a GUI extension is compatible")
+assert.equal(matches({ ...fresh, surfaces: [] }, { ...filter, opencode: "v2" }, now), false, "filter: no declared surface is not compatible")
 console.log("sort and filter checks passed")
 
 // OpenDock discovers plugins by this keyword and keeps only the first 8 keywords, so both rules are load-bearing.

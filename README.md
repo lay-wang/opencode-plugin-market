@@ -22,6 +22,7 @@ Open **Settings › Plugin Market**. The catalog loads on first open and is cach
 - **Search** across package names, titles, descriptions and category names, in English and in Chinese, whichever the app is set to.
 - **Sort** by relevance, downloads per month, stars, when the plugin was added, or last commit, in either direction.
 - **Filter** by category, maintenance health, host version (V1/V2), last commit within 1 day to a year, and minimum stars.
+- **Compatible by default.** The catalog's version field says which API a plugin targets, not where it runs: 274 plugins are terminal-UI only and would do nothing here. The first view keeps what the desktop app can actually load — a server or GUI surface on this API version — and cards still tag anything TUI-only, so turning the filter off does not hide the distinction.
 - **Keep a shortlist**: the star on a card saves it to **Saved**, the eye icon hides a plugin from **Discover** and lists it under **Blocked**. Both lists live in the app's own storage, not in your config.
 - **Install** runs `opencode plugin add <name>`; **Uninstall** runs `opencode plugin remove <spec>`.
 - The page waits until the server has actually loaded or dropped the plugin, so it never shows a stale state.

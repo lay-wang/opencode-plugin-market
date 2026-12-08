@@ -205,7 +205,18 @@ export function sortRows<T extends Sortable>(rows: T[], field: SortField, dir: S
   return [...rows].sort((a, b) => (sortValue(a, field) - sortValue(b, field)) * sign)
 }
 
-export type Filterable = { category: string; health: string; opencode: string | null; pushedAt: number; stars: number; name: string }
+export type Filterable = {
+  category: string
+  health: string
+  opencode: string | null
+  surfaces: string[]
+  pushedAt: number
+  stars: number
+  name: string
+}
+
+/** A plugin with no server or GUI surface extends the terminal UI only, which the desktop app does not render. */
+export const desktop = (surfaces: string[]) => surfaces.includes("server") || surfaces.includes("gui")
 
 export type Filters = {
   category: string | null
@@ -220,10 +231,16 @@ export type Filters = {
 }
 
 /** Whole days, like the site: a date is in the window when its own day is, whatever the clock time now. */
+/**
+ * `v2` is what the page calls "runs here": a plugin for this API version that also has something the desktop app can
+ * load. The catalog's `opencode` field alone says nothing about that — a TUI-only sidebar declares v2 and still does
+ * nothing in this app.
+ */
 export function matches(entry: Filterable, filter: Filters, now = Date.now()): boolean {
   if (filter.category && entry.category !== filter.category) return false
   if (filter.health && entry.health !== filter.health) return false
-  if (filter.opencode === "v2" && entry.opencode !== "v2" && entry.opencode !== "both") return false
+  if (filter.opencode === "v2" && (entry.opencode !== "v2" && entry.opencode !== "both")) return false
+  if (filter.opencode === "v2" && !desktop(entry.surfaces)) return false
   if (filter.opencode === "v1" && entry.opencode !== "v1" && entry.opencode !== "both") return false
   if (filter.opencode === "none" && entry.opencode !== null) return false
   if (filter.days && entry.pushedAt < Math.floor(now / 86_400_000) * 86_400_000 - filter.days * 86_400_000) return false

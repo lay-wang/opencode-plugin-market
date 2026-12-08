@@ -21,6 +21,7 @@ type Entry = {
   label: string
   labelZh: string
   opencode: string | null
+  surfaces: string[]
   health: string
   pushedAt: number
   createdAt: number
@@ -32,6 +33,7 @@ type Category = { id: string; label: string; labelZh: string; count: number }
 type Counts = {
   health: { ok: number; warn: number; danger: number }
   opencode: { v2: number; v1: number; none: number }
+  host: { tui: number }
   days: { d1: number; d7: number; d30: number; d90: number; d365: number }
   stars: { s10: number; s100: number; s1000: number }
 }
@@ -64,7 +66,8 @@ export default function MarketPage(props: {
   const [query, setQuery] = createSignal("")
   const [category, setCategory] = createSignal<string | null>(null)
   const [health, setHealth] = createSignal<string | null>(null)
-  const [opencode, setOpencode] = createSignal<string | null>(null)
+  // On by default: this page only exists in the desktop app, so a TUI-only plugin can do nothing here.
+  const [opencode, setOpencode] = createSignal<string | null>("v2")
   const [days, setDays] = createSignal<number | null>(null)
   const [minStars, setMinStars] = createSignal<number | null>(null)
   const [sort, setSort] = createSignal<SortField>("score")
@@ -189,7 +192,7 @@ export default function MarketPage(props: {
   const clear = () => {
     setCategory(null)
     setHealth(null)
-    setOpencode(null)
+    setOpencode("v2")
     setDays(null)
     setMinStars(null)
     setSort("score")
@@ -442,6 +445,11 @@ export default function MarketPage(props: {
           <Show when={entry.opencode && entry.opencode !== "v2" && entry.opencode !== "both"}>
             <span style={{ padding: "1px 6px", "border-radius": "4px", background: "color-mix(in srgb, #d33 15%, transparent)" }}>{entry.opencode}</span>
           </Show>
+          <Show when={!entry.surfaces.some((surface) => surface === "server" || surface === "gui")}>
+            <span style={{ padding: "1px 6px", "border-radius": "4px", background: "color-mix(in srgb, #d9a13b 18%, transparent)" }}>
+              {ctx.t("tuiOnly")}
+            </span>
+          </Show>
         </div>
 
         <div style={{ display: "flex", gap: "6px", "align-items": "center", "margin-top": "auto" }}>
@@ -547,7 +555,7 @@ export default function MarketPage(props: {
       <div style={{ display: "flex", gap: "6px", "align-items": "center", "margin-bottom": "14px", "overflow-x": "auto", "overflow-y": "hidden", padding: "4px 2px" }}>
         <span style={{ "flex-shrink": 0, display: "inline-flex" }}>
           <ctx.ui.Button size="small" variant={category() === null ? "contrast" : "neutral"} onClick={() => { setCategory(null); void load() }}>
-            {ctx.t("allCategories")} ({compact(categories().reduce((sum, item) => sum + item.count, 0))})
+            {opencode() === "v2" ? ctx.t("allCompatible") : ctx.t("allCategories")} ({compact(total())})
           </ctx.ui.Button>
         </span>
         <For each={categories()}>

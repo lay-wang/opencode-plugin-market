@@ -21,6 +21,7 @@ const Entry = {
     label: { type: "string" },
     labelZh: { type: "string" },
     opencode: nullable("string"),
+    surfaces: { type: "array", items: { type: "string" } },
     health: { type: "string" },
     pushedAt: { type: "number" },
     createdAt: { type: "number" },
@@ -44,6 +45,7 @@ const Entry = {
     "label",
     "labelZh",
     "opencode",
+    "surfaces",
     "health",
     "pushedAt",
     "createdAt",
@@ -166,6 +168,12 @@ export const Market = Rpc.define({
                 required: ["v2", "v1", "none"],
                 additionalProperties: false,
               },
+              host: {
+                type: "object",
+                properties: { tui: { type: "number" } },
+                required: ["tui"],
+                additionalProperties: false,
+              },
               days: {
                 type: "object",
                 properties: {
@@ -185,7 +193,7 @@ export const Market = Rpc.define({
                 additionalProperties: false,
               },
             },
-            required: ["health", "opencode", "days", "stars"],
+            required: ["health", "opencode", "host", "days", "stars"],
             additionalProperties: false,
           },
         },
