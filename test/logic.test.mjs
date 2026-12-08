@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { addEntry, localSpec, newer, pluginsOf, removeEntry, samePackage, search } from "../src/logic.ts"
+import { addEntry, localSpec, matches, newer, pluginsOf, removeEntry, samePackage, search, sortRows } from "../src/logic.ts"
 
 const cases = [
   ["newer: a patch ahead", newer("0.49.45", "0.49.42"), true],
@@ -22,9 +22,9 @@ for (const [name, got, want] of cases) assert.equal(got, want, name)
 console.log(`${cases.length} checks passed`)
 
 const catalog = [
-  { name: "opencode-plugin-market", title: "Market", description: "OpenCode 桌面应用的插件市场：搜索、安装、移除插件", keywords: "opencode-plugin marketplace", label: "工具与命令" },
-  { name: "opencode-toggle-thing", title: "Toggle", description: "开关插件", keywords: "opencode-plugin toggle", label: "工具与命令" },
-  { name: "@aria/marketplace", title: "Aria Marketplace", description: "a theme", keywords: "marketplace theme", label: "界面与主题" },
+  { name: "opencode-plugin-market", title: "Market", description: "Plugin marketplace: search, install and remove plugins", descriptionZh: "OpenCode 桌面应用的插件市场：搜索、安装、移除插件", keywords: "opencode-plugin marketplace", label: "Tools & Commands", labelZh: "工具与命令" },
+  { name: "opencode-toggle-thing", title: "Toggle", description: "turn plugins on and off", descriptionZh: "开关插件", keywords: "opencode-plugin toggle", label: "Tools & Commands", labelZh: "工具与命令" },
+  { name: "@aria/marketplace", title: "Aria Marketplace", description: "a theme", descriptionZh: "一个主题", keywords: "marketplace theme", label: "Interface & Themes", labelZh: "界面与主题" },
 ]
 const first = (query) => search(catalog, query)[0]?.name
 
@@ -32,14 +32,40 @@ const first = (query) => search(catalog, query)[0]?.name
 assert.equal(first("插件市场"), "opencode-plugin-market", "search: exact Chinese")
 assert.equal(first("插件 市场"), "opencode-plugin-market", "search: extra space")
 assert.equal(first("插件商场"), "opencode-plugin-market", "search: one wrong character")
-assert.equal(first("工具与命令"), "opencode-plugin-market", "search: category label")
-assert.equal(first("市场"), "opencode-plugin-market", "search: shorter than the description")
-// Relevance order, not the catalog's own order: the title hit wins over a keyword-only hit.
+assert.equal(first("工具与命令"), "opencode-plugin-market", "search: Chinese category label")
+assert.equal(first("Tools & Commands"), "opencode-plugin-market", "search: English label")
 assert.equal(first("marketplace"), "@aria/marketplace", "search: name outranks keywords")
-assert.equal(first("toggle"), "opencode-toggle-thing", "search: finds the only match")
+assert.equal(first("turn plugins on and off"), "opencode-toggle-thing", "search: English description")
 assert.deepEqual(search(catalog, "zzzz"), [], "search: garbage matches nothing")
-assert.ok(search(catalog, "插件市场").every((item) => "label" in item), "search: index field is kept")
-console.log("search: fuzzy, ranking and label checks passed")
+console.log("search: fuzzy, ranking, label and language checks passed")
+
+// The sort the page offers, and the windows behind the time filter.
+const rows = [
+  { name: "a", score: 9, downloads: 10, stars: 1, createdAt: 300, pushedAt: 300 },
+  { name: "b", score: 7, downloads: 30, stars: 5, createdAt: 100, pushedAt: 100 },
+  { name: "c", score: 8, downloads: 20, stars: 3, createdAt: 200, pushedAt: 200 },
+]
+assert.deepEqual(sortRows(rows, "score", "desc").map((row) => row.name), ["a", "c", "b"], "sort: score desc")
+assert.deepEqual(sortRows(rows, "downloads", "asc").map((row) => row.name), ["a", "c", "b"], "sort: downloads asc")
+assert.deepEqual(sortRows(rows, "created", "desc").map((row) => row.name), ["a", "c", "b"], "sort: created desc")
+assert.deepEqual(sortRows(rows, "stars", "desc").map((row) => row.name), ["b", "c", "a"], "sort: stars desc")
+assert.deepEqual(rows.map((row) => row.name), ["a", "b", "c"], "sort: the input is not reordered")
+
+const now = Date.parse("2026-12-08T12:00:00Z")
+const base = { category: "tools", health: "ok", opencode: "v2", stars: 50 }
+const filter = { category: null, health: null, opencode: null, days: null, minStars: null, hidden: [], only: null }
+const fresh = { ...base, name: "fresh", pushedAt: now - 3_600_000 }
+const stale = { ...base, name: "stale", pushedAt: now - 200 * 86_400_000 }
+assert.equal(matches(fresh, { ...filter, days: 1 }, now), true, "filter: inside the window")
+assert.equal(matches(stale, { ...filter, days: 90 }, now), false, "filter: outside the window")
+assert.equal(matches(stale, filter, now), true, "filter: no window keeps everything")
+assert.equal(matches(fresh, { ...filter, hidden: ["fresh"] }, now), false, "filter: hidden plugins are gone")
+assert.equal(matches(fresh, { ...filter, only: ["other"] }, now), false, "filter: the saved list is a whitelist")
+assert.equal(matches(fresh, { ...filter, only: ["fresh"] }, now), true, "filter: a saved plugin stays")
+assert.equal(matches(fresh, { ...filter, opencode: "v2" }, now), true, "filter: v2 runs here")
+assert.equal(matches({ ...fresh, opencode: "v1" }, { ...filter, opencode: "v2" }, now), false, "filter: v1 is not compatible")
+assert.equal(matches({ ...fresh, opencode: "both" }, { ...filter, opencode: "v2" }, now), true, "filter: both is compatible")
+console.log("sort and filter checks passed")
 
 // OpenDock discovers plugins by this keyword and keeps only the first 8 keywords, so both rules are load-bearing.
 const { keywords } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))

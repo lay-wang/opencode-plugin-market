@@ -3,7 +3,7 @@
 [![npm](https://img.shields.io/npm/v/opencode-plugin-market)](https://www.npmjs.com/package/opencode-plugin-market)
 [![license](https://img.shields.io/npm/l/opencode-plugin-market)](LICENSE)
 
-**A plugin marketplace inside the OpenCode desktop app.** Browse 2,900+ plugins, search them, filter them, install or remove them, and turn any of them on or off from the conversation, without leaving the app or editing a config file.
+**A plugin marketplace inside the OpenCode desktop app.** Browse 2,900+ plugins, search them, filter them, install or remove them, and turn any of them on or off from the conversation, without leaving the app or editing a config file. The whole page is in English or Chinese, following the app's interface language.
 
 The desktop app can list what you already have, but there is no way to *discover* plugins: no catalog, no search, no install button. This adds that page under **Settings › Plugin Market**, plus a switch icon in the session header that reaches the plugins the market itself cannot list, such as ones loaded from a local directory.
 
@@ -19,8 +19,10 @@ Open **Settings › Plugin Market**. The catalog loads on first open and is cach
 
 ## What you can do
 
-- **Search** across package names, titles and descriptions of the whole OpenDock catalog.
-- **Filter** the way the site does: category, maintenance health, OpenCode version (V1/V2), last commit, minimum stars.
+- **Search** across package names, titles, descriptions and category names, in English and in Chinese, whichever the app is set to.
+- **Sort** by relevance, downloads per month, stars, when the plugin was added, or last commit, in either direction.
+- **Filter** by category, maintenance health, host version (V1/V2), last commit within 1 day to a year, and minimum stars.
+- **Keep a shortlist**: the star on a card saves it to **Saved**, the eye icon hides a plugin from **Discover** and lists it under **Blocked**. Both lists live in the app's own storage, not in your config.
 - **Install** runs `opencode plugin add <name>`; **Uninstall** runs `opencode plugin remove <spec>`.
 - The page waits until the server has actually loaded or dropped the plugin, so it never shows a stale state.
 - A plugin that installs but fails to load is reported with its error instead of silently appearing installed — the usual failure is a V1 plugin that only exports named symbols instead of a default plugin definition.

@@ -10,7 +10,27 @@ export default Plugin.define({
       search: "Search",
       searchHint: "Search 2,700+ plugins",
       installedOnly: "Installed",
+      installedBadge: "installed",
       discover: "Discover",
+      favorites: "Saved",
+      hiddenTab: "Blocked",
+      favorite: "Save",
+      unfavorite: "Remove from saved",
+      hide: "Hide",
+      allCategories: "All",
+      empty: "Nothing matches these filters.",
+      sortField: "Sort by",
+      sortDir: "Direction",
+      byScore: "Relevance",
+      byDownloads: "Downloads / month",
+      byStars: "Stars",
+      byCreated: "Date added",
+      byRecent: "Last commit",
+      desc: "Descending",
+      asc: "Ascending",
+      anyTime: "Any time",
+      compatAny: "Any host version",
+      compatCurrent: "Runs on this version",
       whatChanged: "What changed",
       refresh: "Refresh catalog",
       catalog: "catalog updated",
@@ -34,9 +54,11 @@ export default Plugin.define({
       version: "OpenCode version",
       unstated: "Unstated",
       recent: "Last commit",
-      d7: "7 days",
-      d30: "30 days",
-      d180: "6 months",
+      d1: "Last 24 hours",
+      d7: "Last 7 days",
+      d30: "Last 30 days",
+      d90: "Last 90 days",
+      d365: "Last year",
       starsTitle: "Minimum stars",
       viewCount: "Show {n} plugins",
       confirmTitle: "Install this plugin?",
@@ -72,7 +94,27 @@ export default Plugin.define({
       search: "搜索",
       searchHint: "搜索 2700+ 个插件",
       installedOnly: "已安装",
+      installedBadge: "已安装",
       discover: "发现",
+      favorites: "收藏",
+      hiddenTab: "已屏蔽",
+      favorite: "收藏",
+      unfavorite: "取消收藏",
+      hide: "屏蔽",
+      allCategories: "全部",
+      empty: "没有符合条件的插件。",
+      sortField: "排序字段",
+      sortDir: "排序方向",
+      byScore: "综合评分",
+      byDownloads: "下载量（近 30 天）",
+      byStars: "Star 数",
+      byCreated: "收录时间",
+      byRecent: "最近提交",
+      desc: "降序",
+      asc: "升序",
+      anyTime: "全部时间",
+      compatAny: "显示全部",
+      compatCurrent: "兼容当前版本",
       whatChanged: "更新内容",
       refresh: "刷新目录",
       catalog: "目录更新于",
@@ -96,9 +138,11 @@ export default Plugin.define({
       version: "OpenCode 版本",
       unstated: "未声明",
       recent: "最近提交",
-      d7: "7 天内",
-      d30: "30 天内",
-      d180: "半年内",
+      d1: "最近 1 天",
+      d7: "最近 7 天",
+      d30: "最近 30 天",
+      d90: "最近 90 天",
+      d365: "最近 1 年",
       starsTitle: "最低星标",
       viewCount: "查看 {n} 个插件",
       confirmTitle: "确认安装这个插件？",
@@ -136,6 +180,11 @@ export default Plugin.define({
       initial: { header: true },
     })
     const shown = () => header.value?.header ?? true
+    // Package names, not versions: an update keeps the plugin saved.
+    const lists = ctx.storage.store("lists", {
+      schema: Schema.Struct({ favorites: Schema.Array(Schema.String), hidden: Schema.Array(Schema.String) }),
+      initial: { favorites: [], hidden: [] },
+    })
 
     const open = (screen: Parameters<typeof ToggleView>[0]["screen"]) =>
       ctx.dialogs.open((dialog) => (
@@ -171,7 +220,29 @@ export default Plugin.define({
             order: 10,
             render: (input: { screen: Parameters<typeof ToggleView>[0]["screen"] }) => (
               <ctx.ui.Tooltip value={ctx.t("toggle")}>
-                <ctx.ui.IconButton icon="sliders" size="small" label={ctx.t("toggle")} onClick={() => open(input.screen)} />
+                <button
+                  onClick={() => open(input.screen)}
+                  aria-label={ctx.t("toggle")}
+                  style={{
+                    appearance: "none",
+                    border: "none",
+                    background: "none",
+                    padding: "2px",
+                    cursor: "pointer",
+                    color: "inherit",
+                    opacity: 0.75,
+                    display: "inline-flex",
+                    "align-items": "center",
+                  }}
+                >
+                  <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                    <rect x="0.75" y="0.75" width="14.5" height="14.5" rx="4" fill="currentColor" opacity="0.14" />
+                    <rect x="3" y="3" width="4" height="4" rx="1.2" fill="currentColor" />
+                    <rect x="9" y="3" width="4" height="4" rx="1.2" fill="currentColor" opacity="0.55" />
+                    <rect x="3" y="9" width="4" height="4" rx="1.2" fill="currentColor" opacity="0.55" />
+                    <rect x="9" y="9" width="4" height="4" rx="1.2" fill="currentColor" opacity="0.28" />
+                  </svg>
+                </button>
               </ctx.ui.Tooltip>
             ),
           }
@@ -185,7 +256,7 @@ export default Plugin.define({
       // Bottom of the Settings nav, in the same group as About.
       group: "about",
       entries: [{ id: "plugin-market", title: ctx.t("title"), description: ctx.t("searchHint") }],
-      render: () => <MarketPage toggle={header} />,
+      render: () => <MarketPage toggle={header} lists={lists} />,
     })
     ctx.add(Command, {
       id: "open",

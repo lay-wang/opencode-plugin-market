@@ -146,12 +146,21 @@ export function removeEntry(src: string, entry: string): string {
 }
 
 /** What a search reads. `label` is the human category name, added only for the index. */
-export type Searchable = { title: string; name: string; description: string; keywords: string; label: string }
+export type Searchable = {
+  title: string
+  name: string
+  description: string
+  descriptionZh: string
+  keywords: string
+  label: string
+  labelZh: string
+}
 
 /**
  * Fuzzy match, best hit first, with the same key weights and tolerance OpenDock's own site uses. A plain substring
  * test missed typos, extra words and the order of words, and it left results ordered by popularity rather than by
- * how well they matched. Built per query: ~20ms for the whole catalog is cheaper than keeping a stale index.
+ * how well they matched. Both languages are indexed, so an English query and a Chinese one both land. Built per
+ * query: ~20ms for the whole catalog is cheaper than keeping a stale index.
  */
 export function search<T extends Searchable>(items: T[], query: string): T[] {
   const fuse = new Fuse(items, {
@@ -159,7 +168,9 @@ export function search<T extends Searchable>(items: T[], query: string): T[] {
       { name: "title", weight: 3 },
       { name: "name", weight: 3 },
       { name: "description", weight: 2 },
+      { name: "descriptionZh", weight: 2 },
       { name: "label", weight: 2 },
+      { name: "labelZh", weight: 2 },
       { name: "keywords", weight: 1.5 },
     ],
     threshold: 0.35,
@@ -167,4 +178,57 @@ export function search<T extends Searchable>(items: T[], query: string): T[] {
     minMatchCharLength: 2,
   })
   return fuse.search(query).map((hit) => hit.item)
+}
+
+/* ---------- sorting and filtering ---------- */
+
+export type SortField = "score" | "downloads" | "stars" | "created" | "recent"
+export type SortDir = "asc" | "desc"
+
+/** The numbers a sort reads; every row has all of them, so a missing one never reorders the list. */
+export type Sortable = { score: number; downloads: number; stars: number; createdAt: number; pushedAt: number }
+
+const sortValue = (row: Sortable, field: SortField) =>
+  field === "downloads"
+    ? row.downloads
+    : field === "stars"
+      ? row.stars
+      : field === "created"
+        ? row.createdAt
+        : field === "recent"
+          ? row.pushedAt
+          : row.score
+
+/** A stable sort: equal values keep the catalog's own order instead of shuffling between refreshes. */
+export function sortRows<T extends Sortable>(rows: T[], field: SortField, dir: SortDir): T[] {
+  const sign = dir === "asc" ? 1 : -1
+  return [...rows].sort((a, b) => (sortValue(a, field) - sortValue(b, field)) * sign)
+}
+
+export type Filterable = { category: string; health: string; opencode: string | null; pushedAt: number; stars: number; name: string }
+
+export type Filters = {
+  category: string | null
+  health: string | null
+  /** `v2` and `v1` mean "runs on that host version", `none` means "declares nothing". */
+  opencode: string | null
+  days: number | null
+  minStars: number | null
+  /** Package names to keep out of the list: the hidden ones, and everything but the favorites when that tab is open. */
+  hidden: string[]
+  only: string[] | null
+}
+
+/** Whole days, like the site: a date is in the window when its own day is, whatever the clock time now. */
+export function matches(entry: Filterable, filter: Filters, now = Date.now()): boolean {
+  if (filter.category && entry.category !== filter.category) return false
+  if (filter.health && entry.health !== filter.health) return false
+  if (filter.opencode === "v2" && entry.opencode !== "v2" && entry.opencode !== "both") return false
+  if (filter.opencode === "v1" && entry.opencode !== "v1" && entry.opencode !== "both") return false
+  if (filter.opencode === "none" && entry.opencode !== null) return false
+  if (filter.days && entry.pushedAt < Math.floor(now / 86_400_000) * 86_400_000 - filter.days * 86_400_000) return false
+  if (filter.minStars && entry.stars < filter.minStars) return false
+  if (filter.hidden.includes(entry.name)) return false
+  if (filter.only && !filter.only.includes(entry.name)) return false
+  return true
 }
