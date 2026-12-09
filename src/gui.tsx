@@ -8,7 +8,7 @@ export default Plugin.define({
     en: {
       title: "Plugin Market",
       search: "Search",
-      searchHint: "Search 2,700+ plugins",
+      searchHint: "Search plugins",
       installedOnly: "Installed",
       installedBadge: "installed",
       discover: "Discover",
@@ -113,7 +113,7 @@ export default Plugin.define({
     zh: {
       title: "插件市场",
       search: "搜索",
-      searchHint: "搜索 2700+ 个插件",
+      searchHint: "搜索插件",
       installedOnly: "已安装",
       installedBadge: "已安装",
       discover: "发现",

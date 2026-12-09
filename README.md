@@ -3,11 +3,16 @@
 [![npm](https://img.shields.io/npm/v/opencode-plugin-market)](https://www.npmjs.com/package/opencode-plugin-market)
 [![license](https://img.shields.io/npm/l/opencode-plugin-market)](LICENSE)
 
-**A plugin marketplace inside the OpenCode desktop app.** Browse 2,900+ plugins, search them, filter them, install or remove them, and turn any of them on or off from the conversation, without leaving the app or editing a config file. The whole page is in English or Chinese, following the app's interface language.
+**A plugin marketplace inside the OpenCode desktop app.** Browse 3,500+ plugins, search them, filter them, install or remove them, and turn any of them on or off from the conversation, without leaving the app or editing a config file. The whole page is in English or Chinese, following the app's interface language.
 
 The desktop app can list what you already have, but there is no way to *discover* plugins: no catalog, no search, no install button. This adds that page under **Settings › Plugin Market**, plus a switch icon in the session header that reaches the plugins the market itself cannot list, such as ones loaded from a local directory.
 
 ![Settings › Plugin Market](docs/settings.jpg)
+
+<p align="center">
+  <img src="docs/filters.jpg" width="49%" alt="Sort by relevance, downloads, stars, date added or last commit, then filter by recency, API version, maintenance state and stars" />
+  <img src="docs/toggle.jpg" width="49%" alt="Every plugin in your configuration gets a switch and an uninstall button, plus the skills you can insert into the prompt" />
+</p>
 
 ## Install
 
