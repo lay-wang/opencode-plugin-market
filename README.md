@@ -3,7 +3,7 @@
 [![npm](https://img.shields.io/npm/v/opencode-plugin-market)](https://www.npmjs.com/package/opencode-plugin-market)
 [![license](https://img.shields.io/npm/l/opencode-plugin-market)](LICENSE)
 
-**A plugin marketplace inside the OpenCode desktop app.** Browse 3,500+ plugins, search them, filter them, install or remove them, and turn any of them on or off from the conversation, without leaving the app or editing a config file. The whole page is in English or Chinese, following the app's interface language.
+**A plugin marketplace inside the OpenCode desktop app.** Browse 3,600+ plugins, search them, filter them, install or remove them, and turn any of them on or off from the conversation, without leaving the app or editing a config file. The whole page is in English or Chinese, following the app's interface language.
 
 The desktop app can list what you already have, but there is no way to *discover* plugins: no catalog, no search, no install button. This adds that page under **Settings › Plugin Market**, plus a switch icon in the session header that reaches the plugins the market itself cannot list, such as ones loaded from a local directory.
 
@@ -25,9 +25,9 @@ Open **Settings › Plugin Market**. The catalog loads on first open and is cach
 ## What you can do
 
 - **Search** across package names, titles, descriptions and category names, in English and in Chinese, whichever the app is set to.
-- **Sort** by relevance, downloads per month, stars, when the plugin was added, or last commit, in either direction.
+- **Sort** by relevance, downloads per month, stars, or last commit, in either direction.
 - **Filter** by category, maintenance health, host version (V1/V2), last commit within 1 day to a year, and minimum stars.
-- **Compatible by default.** The catalog's version field says which API a plugin targets, not where it runs: 274 plugins are terminal-UI only and would do nothing here. The first view keeps what the desktop app can actually load — a server or GUI surface on this API version — and cards still tag anything TUI-only, so turning the filter off does not hide the distinction.
+- **Compatible by default.** The catalog's version field says which API a plugin targets, not where it runs: 282 plugins are terminal-UI only and would do nothing here. The first view keeps what the desktop app can actually load — a server or GUI surface on this API version — and cards still tag anything TUI-only, so turning the filter off does not hide the distinction.
 - **Keep a shortlist**: the star on a card saves it to **Saved**, the eye icon hides a plugin from **Discover** and lists it under **Blocked**. Both lists live in the app's own storage, not in your config.
 - **Install** runs `opencode plugin add <name>`; **Uninstall** runs `opencode plugin remove <spec>`.
 - The page waits until the server has actually loaded or dropped the plugin, so it never shows a stale state.
@@ -43,7 +43,8 @@ Open **Settings › Plugin Market**. The catalog loads on first open and is cach
 
 ## Notes
 
-- The catalog is OpenDock's published snapshot, `src/data/plugins.json` in [qunqin24/opendock](https://github.com/qunqin24/opendock), fetched from jsDelivr with raw GitHub as the fallback. A stale cached copy is used when both are unreachable. The refresh button re-fetches it immediately.
+- The catalog is OpenDock's public API, `https://www.opendock.net/api/v1/catalog` — requested once per language, so names, descriptions and category labels read in whichever language the app is set to. It is cached for 12 hours, a stale copy is used when the API is unreachable, and the refresh button re-fetches immediately.
+- This used to read `src/data/plugins.json` in the OpenDock repo. That file stopped being refreshed on 2026-11-29 while the site kept moving, so the page disagreed with opendock.net about versions and categories. The API is the live one.
 - **Installing a plugin runs third-party code inside your OpenCode server, with your privileges.** Nothing in this catalog is reviewed. Every install asks for confirmation, naming the package, the registry and the file it writes.
 - The plugin only calls the `opencode plugin` CLI to download a package, exactly the command you would type. The config file is written by the plugin itself, because the CLI edits `opencode.json` even when the app reads `opencode.jsonc` and end up loading the plugin twice.
 - Installs and updates pin the exact version npm publishes, e.g. `@scope/name@1.2.3`. A bare spec is resolved through this machine's npm mirror, whose `latest` can lag behind npmjs by hours — which is what made an update look finished while the old version kept loading.

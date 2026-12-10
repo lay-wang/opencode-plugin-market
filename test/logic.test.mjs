@@ -41,14 +41,14 @@ console.log("search: fuzzy, ranking, label and language checks passed")
 
 // The sort the page offers, and the windows behind the time filter.
 const rows = [
-  { name: "a", score: 9, downloads: 10, stars: 1, createdAt: 300, pushedAt: 300 },
-  { name: "b", score: 7, downloads: 30, stars: 5, createdAt: 100, pushedAt: 100 },
-  { name: "c", score: 8, downloads: 20, stars: 3, createdAt: 200, pushedAt: 200 },
+  { name: "a", score: 9, downloads: 10, stars: 1, pushedAt: 300 },
+  { name: "b", score: 7, downloads: 30, stars: 5, pushedAt: 100 },
+  { name: "c", score: 8, downloads: 20, stars: 3, pushedAt: 200 },
 ]
 assert.deepEqual(sortRows(rows, "score", "desc").map((row) => row.name), ["a", "c", "b"], "sort: score desc")
 assert.deepEqual(sortRows(rows, "downloads", "asc").map((row) => row.name), ["a", "c", "b"], "sort: downloads asc")
-assert.deepEqual(sortRows(rows, "created", "desc").map((row) => row.name), ["a", "c", "b"], "sort: created desc")
 assert.deepEqual(sortRows(rows, "stars", "desc").map((row) => row.name), ["b", "c", "a"], "sort: stars desc")
+assert.deepEqual(sortRows(rows, "recent", "desc").map((row) => row.name), ["a", "c", "b"], "sort: recent desc")
 assert.deepEqual(rows.map((row) => row.name), ["a", "b", "c"], "sort: the input is not reordered")
 
 const now = Date.parse("2026-12-08T12:00:00Z")

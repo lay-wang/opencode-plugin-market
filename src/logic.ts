@@ -216,22 +216,14 @@ export function search<T extends Searchable>(items: T[], query: string): T[] {
 
 /* ---------- sorting and filtering ---------- */
 
-export type SortField = "score" | "downloads" | "stars" | "created" | "recent"
+export type SortField = "score" | "downloads" | "stars" | "recent"
 export type SortDir = "asc" | "desc"
 
 /** The numbers a sort reads; every row has all of them, so a missing one never reorders the list. */
-export type Sortable = { score: number; downloads: number; stars: number; createdAt: number; pushedAt: number }
+export type Sortable = { score: number; downloads: number; stars: number; pushedAt: number }
 
 const sortValue = (row: Sortable, field: SortField) =>
-  field === "downloads"
-    ? row.downloads
-    : field === "stars"
-      ? row.stars
-      : field === "created"
-        ? row.createdAt
-        : field === "recent"
-          ? row.pushedAt
-          : row.score
+  field === "downloads" ? row.downloads : field === "stars" ? row.stars : field === "recent" ? row.pushedAt : row.score
 
 /** A stable sort: equal values keep the catalog's own order instead of shuffling between refreshes. */
 export function sortRows<T extends Sortable>(rows: T[], field: SortField, dir: SortDir): T[] {

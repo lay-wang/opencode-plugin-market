@@ -8,15 +8,12 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 const SELF = "plugin-market"
-// OpenDock moved its index into the site repo as a snapshot; the old /zh/plugins-index.json now 404s.
-// Two hosts serve the same file: jsDelivr first, raw GitHub second, so one CDN having a bad day is not an outage.
-const SOURCES = [
-  "https://cdn.jsdelivr.net/gh/qunqin24/opendock@main/src/data/plugins.json",
-  "https://raw.githubusercontent.com/qunqin24/opendock/main/src/data/plugins.json",
-]
+// The site is database-backed now and serves its catalog from here. The repo's src/data/plugins.json that this used
+// to read stopped being refreshed on 2026-11-29, so it still called every package by its old version and category.
+const CATALOG = "https://www.opendock.net/api/v1/catalog"
 const CACHE_MS = 12 * 60 * 60 * 1000
 // Bump when the shape of a cached entry changes, so an old cache is refetched instead of read.
-const CACHE_V = 5
+const CACHE_V = 6
 
 const configDir = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "opencode")
 const cachePath = join(configDir, SELF, ".catalog.json")
@@ -30,9 +27,7 @@ type Entry = {
   description: string
   descriptionZh: string
   stars: number
-  starsDelta: number
   downloads: number
-  downloadsWeek: number
   score: number
   category: string
   label: string
@@ -40,8 +35,8 @@ type Entry = {
   opencode: string | null
   surfaces: string[]
   health: string
+  /** The last commit, in ms. The only date the API publishes; there is no "first seen" one. */
   pushedAt: number
-  createdAt: number
   keywords: string
 }
 
@@ -224,63 +219,69 @@ async function readCatalog(): Promise<Catalog> {
 
 const time = (value: unknown) => Date.parse(String(value ?? "")) || 0
 const today = () => Math.floor(Date.now() / 86_400_000) * 86_400_000
+
+type Payload = {
+  categories?: Array<Record<string, unknown>>
+  plugins?: Array<Record<string, unknown>>
+}
+
+/** One language per request. A non-English locale still names every package, so the two can be paired by name. */
+async function readLocale(locale: string): Promise<Payload> {
+  const res = await fetch(`${CATALOG}?locale=${locale}`, { signal: AbortSignal.timeout(20_000) })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const body = (await res.json()) as Payload
+  if (!Array.isArray(body.plugins) || !body.plugins.length) throw new Error("catalog is empty")
+  return body
+}
+
 async function downloadCatalog(): Promise<Catalog> {
   let failure = ""
-  for (const source of SOURCES) {
-    try {
-      const res = await fetch(source, { signal: AbortSignal.timeout(20_000) })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const body = (await res.json()) as {
-        plugins?: Array<Record<string, unknown>>
-        categories?: Array<Record<string, unknown>>
+  try {
+    const en = await readLocale("en")
+    // The second language is a nicety: an English page still reads, a missing one only loses the Chinese copy.
+    const zh = await readLocale("zh").catch(() => undefined)
+    const named = new Map((zh?.plugins ?? []).map((entry) => [String(entry.name ?? ""), entry]))
+    const labelEn = new Map((en.categories ?? []).map((item) => [String(item.id ?? ""), String(item.name ?? "")]))
+    const labelZh = new Map((zh?.categories ?? []).map((item) => [String(item.id ?? ""), String(item.name ?? "")]))
+    const items: Entry[] = (en.plugins ?? []).map((entry) => {
+      const name = String(entry.name ?? "")
+      const category = String(entry.category ?? "")
+      const description = String(entry.description ?? "")
+      return {
+        name,
+        title: String(entry.title ?? name),
+        version: String(entry.version ?? ""),
+        owner: String(entry.owner ?? ""),
+        avatar: entry.avatar ? String(entry.avatar) : null,
+        description,
+        descriptionZh: String(named.get(name)?.description ?? description),
+        stars: Number(entry.stars ?? 0),
+        downloads: Number(entry.downloadsMonth ?? 0),
+        score: Number(entry.score ?? 0),
+        category,
+        // The API names a category in the language it was asked in; the table only covers an id it has not named yet.
+        label: labelEn.get(category) || CATEGORY_LABELS[category] || category,
+        labelZh: labelZh.get(category) || CATEGORY_LABELS[category] || category,
+        opencode: (entry.opencode as string | null) ?? null,
+        surfaces: Array.isArray(entry.surfaces) ? entry.surfaces.map(String) : [],
+        health: String(entry.health ?? ""),
+        pushedAt: time(entry.updatedAt),
+        keywords: Array.isArray(entry.keywords) ? entry.keywords.join(" ").toLowerCase() : "",
       }
-      const raw = Array.isArray(body) ? (body as Array<Record<string, unknown>>) : (body.plugins ?? [])
-      if (!raw.length) throw new Error("catalog is empty")
-      // The snapshot names every category in both languages; the plugin only supplies a fallback for a new one.
-      const named = new Map((body.categories ?? []).map((item) => [String(item.id), item]))
-      const labels = (id: string) => {
-        const item = named.get(id)
-        return {
-          label: String(item?.labelEn ?? CATEGORY_LABELS[id] ?? id),
-          labelZh: String(item?.label ?? item?.labelEn ?? CATEGORY_LABELS[id] ?? id),
-        }
-      }
-      const items: Entry[] = raw.map((entry) => {
-        const category = String(entry.category ?? "")
-        return {
-          name: String(entry.name ?? ""),
-          title: String(entry.title ?? entry.name ?? ""),
-          version: String(entry.version ?? ""),
-          owner: String(entry.owner ?? ""),
-          avatar: entry.ownerAvatar ? String(entry.ownerAvatar) : null,
-          description: String(entry.description ?? ""),
-          descriptionZh: String(entry.descriptionZh || entry.description || ""),
-          stars: Number(entry.stars ?? 0),
-          starsDelta: Number(entry.starsDelta30d ?? 0),
-          downloads: Number(entry.downloadsMonth ?? 0),
-          downloadsWeek: Number(entry.downloadsWeek ?? 0),
-          score: Number(entry.score ?? 0),
-          category,
-          ...labels(category),
-          opencode: (entry.opencode as string | null) ?? null,
-          surfaces: Array.isArray(entry.surfaces) ? entry.surfaces.map(String) : [],
-          health: String(entry.healthLevel ?? ""),
-          pushedAt: time(entry.pushedAt),
-          createdAt: time(entry.createdAt),
-          keywords: Array.isArray(entry.keywords) ? entry.keywords.join(" ").toLowerCase() : "",
-        }
+    })
+    const categories: Category[] = [...new Set(items.map((item) => item.category))]
+      .map((id) => {
+        const first = items.find((item) => item.category === id)!
+        return { id, label: first.label, labelZh: first.labelZh, count: items.filter((item) => item.category === id).length }
       })
-      const categories: Category[] = [...new Set(items.map((item) => item.category))]
-        .map((id) => ({ id, ...labels(id), count: items.filter((item) => item.category === id).length }))
-        .sort((a, b) => b.count - a.count)
-      const next = { v: CACHE_V, at: Date.now(), items, categories }
-      // A failed write costs the next start a download, nothing more.
-      await fs.mkdir(join(configDir, SELF), { recursive: true }).catch(() => {})
-      await fs.writeFile(cachePath, JSON.stringify(next)).catch(() => {})
-      return next
-    } catch (error) {
-      failure = error instanceof Error ? error.message : String(error)
-    }
+      .sort((a, b) => b.count - a.count)
+    const next = { v: CACHE_V, at: Date.now(), items, categories }
+    // A failed write costs the next start a download, nothing more.
+    await fs.mkdir(join(configDir, SELF), { recursive: true }).catch(() => {})
+    await fs.writeFile(cachePath, JSON.stringify(next)).catch(() => {})
+    return next
+  } catch (error) {
+    failure = error instanceof Error ? error.message : String(error)
   }
   throw new Error(`err.catalogFailed ${failure}`)
 }

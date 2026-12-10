@@ -13,9 +13,7 @@ type Entry = {
   description: string
   descriptionZh: string
   stars: number
-  starsDelta: number
   downloads: number
-  downloadsWeek: number
   score: number
   category: string
   label: string
@@ -24,7 +22,6 @@ type Entry = {
   surfaces: string[]
   health: string
   pushedAt: number
-  createdAt: number
   keywords: string
   installed: boolean
 }
@@ -303,7 +300,6 @@ export default function MarketPage(props: {
           <Option label={ctx.t("byScore")} value="score" current={sort} set={setSort} />
           <Option label={ctx.t("byDownloads")} value="downloads" current={sort} set={setSort} />
           <Option label={ctx.t("byStars")} value="stars" current={sort} set={setSort} />
-          <Option label={ctx.t("byCreated")} value="created" current={sort} set={setSort} />
           <Option label={ctx.t("byRecent")} value="recent" current={sort} set={setSort} />
         </Section>
         <Section title={ctx.t("sortDir")}>
@@ -406,9 +402,6 @@ export default function MarketPage(props: {
               <span>{entry.owner}</span>
               <span>· ↓{compact(entry.downloads)}</span>
               <span>· ★{compact(entry.stars)}</span>
-              <Show when={entry.starsDelta > 0}>
-                <span style={{ color: "var(--color-success, #2f9e44)" }}>+{compact(entry.starsDelta)}</span>
-              </Show>
             </div>
           </div>
         </div>
