@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { Market } from "./rpc.js"
-import { addEntry, bareSpec, core, desktop, disableIndex, localSpec, matches, offLine, pluginsOf, removeEntry, samePackage, search, sortRows } from "./logic.js"
+import { addEntry, bareSpec, cacheSlot, core, desktop, disableIndex, localSpec, matches, offLine, pluginsOf, removeEntry, samePackage, search, sortRows } from "./logic.js"
 import type { Filters, SortDir, SortField } from "./logic.js"
 import fs from "node:fs/promises"
 import { spawn } from "node:child_process"
@@ -286,6 +286,19 @@ async function downloadCatalog(): Promise<Catalog> {
   throw new Error(`err.catalogFailed ${failure}`)
 }
 
+/** Removes every downloaded copy of a package, so uninstalling leaves nothing behind on disk. */
+async function dropPackageCache(name: string): Promise<void> {
+  if (!name || localSpec(name)) return
+  const { dir, prefix } = cacheSlot(name)
+  const root = dir ? join(homedir(), ".cache/opencode/npm", dir) : join(homedir(), ".cache/opencode/npm")
+  try {
+    for (const entry of await fs.readdir(root)) {
+      if (!entry.startsWith(prefix)) continue
+      await fs.rm(join(root, entry), { recursive: true, force: true }).catch(() => {})
+    }
+  } catch {}
+}
+
 /* ---------- install ---------- */
 
 /** The CLI that owns this server, falling back to the desktop app's bundled copy. */
@@ -323,11 +336,11 @@ async function runCli(args: string[]): Promise<void> {
         },
       })
       let output = ""
-      // Without this the app would spin forever when the registry stops answering.
+      // Installing a package that is not in the npm cache yet can take minutes; the page polls `job` instead.
       const timer = setTimeout(() => {
         child.kill()
         resolve({ code: 1, output: `${output}\nerr.cliTimeout` })
-      }, 120_000)
+      }, 600_000)
       child.stdout.on("data", (chunk) => (output += chunk))
       child.stderr.on("data", (chunk) => (output += chunk))
       child.on("error", (error) => {
@@ -494,9 +507,9 @@ export default Plugin.define({
         if (!spec) throw new Error("err.notConfigured")
         const path = await fileWith(spec)
         if (!path) throw new Error("err.notConfigured")
-        // Removing the line is all it takes; the download cache is left alone, so a reinstall is instant.
         await patchConfig(path, (src) => removeEntry(src, spec), (before) => before.filter((entry) => entry !== spec))
         await settle(spec, false, 20_000)
+        await dropPackageCache(bareSpec(spec))
         return { ok: true, error: null }
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) }
@@ -680,6 +693,7 @@ export default Plugin.define({
           }
         }
         await settle(input.spec, false, 5_000)
+        await dropPackageCache(bareSpec(input.spec.replace(/^-/, "")))
         return { ok: true, error: null }
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) }
@@ -725,15 +739,35 @@ export default Plugin.define({
       }
     }
 
+    // A cold npm install runs for minutes, longer than the page waits on one call. Those two operations start a job
+    // and return at once; the page polls `job` until it settles.
+    type Job = { state: "running" | "done"; ok: boolean; error: string | null }
+    const jobs = new Map<string, Job>()
+    const startJob = (run: (input: { name: string }) => Promise<{ ok: boolean; error: string | null }>) =>
+      (input: { name: string }) => {
+        if (mutating) return busy
+        mutating = true
+        jobs.set(input.name, { state: "running", ok: false, error: null })
+        void run(input)
+          .catch((error) => ({ ok: false, error: error instanceof Error ? error.message : String(error) }))
+          .then((result) => jobs.set(input.name, { state: "done", ok: result.ok, error: result.error }))
+          .finally(() => {
+            mutating = false
+          })
+        return { ok: true, error: null }
+      }
+    const job = (input: { name: string }): Job => jobs.get(input.name) ?? { state: "done", ok: true, error: null }
+
     await ctx.rpc.register(Market, {
       market,
       updates,
       toggles,
-      install: once(install, busy),
+      install: startJob(install),
       uninstall: once(uninstall, busy),
-      update: once(update, busy),
+      update: startJob(update),
       setEnabled: once(setEnabled, busy),
       removeSpec: once(removeSpec, busy),
+      job,
     })
   },
 })

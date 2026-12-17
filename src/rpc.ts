@@ -56,6 +56,13 @@ const Result = {
   additionalProperties: false,
 } as const
 
+const Job = {
+  type: "object",
+  properties: { state: { type: "string" }, ok: { type: "boolean" }, error: nullable("string") },
+  required: ["state", "ok", "error"],
+  additionalProperties: false,
+} as const
+
 const Name = {
   type: "object",
   properties: { name: { type: "string" } },
@@ -238,6 +245,7 @@ export const Market = Rpc.define({
       },
       output: Result,
     },
+    job: { input: Name, output: Job },
   },
   events: {},
 })

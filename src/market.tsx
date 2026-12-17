@@ -161,10 +161,21 @@ export default function MarketPage(props: {
     void refreshUpdates()
   })
 
+  // install and update run as server-side jobs because a cold npm download outlives one call; poll until it settles.
+  const waitJob = async (name: string) => {
+    for (;;) {
+      const state = await ctx.client.rpc(Market).job({ name })
+      if (state.state === "done") return { ok: state.ok, error: state.error }
+      if (ctx.signal.aborted) return { ok: false, error: ctx.t("failed") }
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+    }
+  }
+
   const updateOne = async (name: string) => {
     setUpdating(name)
     try {
-      const result = await ctx.client.rpc(Market).update({ name })
+      const started = await ctx.client.rpc(Market).update({ name })
+      const result = started.ok ? await waitJob(name) : started
       setError(result.ok ? null : (result.error ? errorText(result.error, ctx.t) : ctx.t("failed")))
       await refreshUpdates()
       await load()
@@ -239,9 +250,10 @@ export default function MarketPage(props: {
   const run = async (entry: Entry, install: boolean) => {
     setBusy(entry.name)
     try {
-      const result = install
+      const started = install
         ? await ctx.client.rpc(Market).install({ name: entry.name })
         : await ctx.client.rpc(Market).uninstall({ name: entry.name })
+      const result = install && started.ok ? await waitJob(entry.name) : started
       setError(result.ok ? null : (result.error ? errorText(result.error, ctx.t) : ctx.t("failed")))
       await load()
       await refreshUpdates()

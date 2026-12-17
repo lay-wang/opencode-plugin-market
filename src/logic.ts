@@ -26,6 +26,16 @@ export function disableIndex(specs: readonly string[]): Map<string, string> {
   return index
 }
 
+/**
+ * Where OpenCode keeps a package's downloaded copies: `~/.cache/opencode/npm/<name>@<spec>/<generation>/`. Scoped
+ * packages sit one folder deeper. The folder to scan and the entry prefix are all a cleanup needs.
+ */
+export function cacheSlot(name: string): { dir: string; prefix: string } {
+  const slash = name.indexOf("/")
+  if (name.startsWith("@") && slash > 0) return { dir: name.slice(0, slash), prefix: `${name.slice(slash + 1)}@` }
+  return { dir: "", prefix: `${name}@` }
+}
+
 /** The `-id` line that switches this package off, under any of the spellings `disableIndex` knows. */
 export const offLine = (index: Map<string, string>, spec: string) =>
   index.get(spec) ?? index.get(bareSpec(spec)) ?? index.get(core(bareSpec(spec)))

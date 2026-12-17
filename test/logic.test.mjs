@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { addEntry, disableIndex, errorText, localSpec, matches, newer, offLine, pluginsOf, removeEntry, samePackage, search, sortRows } from "../src/logic.ts"
+import { addEntry, cacheSlot, disableIndex, errorText, localSpec, matches, newer, offLine, pluginsOf, removeEntry, samePackage, search, sortRows } from "../src/logic.ts"
 
 const cases = [
   ["newer: a patch ahead", newer("0.49.45", "0.49.42"), true],
@@ -82,6 +82,11 @@ assert.equal(offLine(versioned, "@scope/thing"), "-@scope/thing@1.2.3", "disable
 assert.equal(offLine(versioned, "thing"), "-@scope/thing@1.2.3", "disable: scoped id pairs")
 assert.equal(offLine(disableIndex(["opencode-seatbelt"]), "opencode-seatbelt"), undefined, "disable: none is not a match")
 console.log("disable pairing checks passed")
+
+// Where a package's downloaded copies live, so uninstalling can remove them.
+assert.deepEqual(cacheSlot("opencode-tavily"), { dir: "", prefix: "opencode-tavily@" }, "cache: plain name")
+assert.deepEqual(cacheSlot("@cortexkit/opencode-magic-context"), { dir: "@cortexkit", prefix: "opencode-magic-context@" }, "cache: scoped name")
+console.log("cache slot checks passed")
 
 // Errors arrive as keys, sometimes with detail from the tool that failed; raw CLI output must pass through.
 const t = (key) => (key === "err.busy" ? "busy" : key === "err.catalogFailed" ? "catalog failed:" : key)
