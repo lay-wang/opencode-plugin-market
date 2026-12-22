@@ -85,7 +85,7 @@ function registerToggle(ctx, shared) {
   }
 
   const heading = (title, hint) =>
-    ui.row({ gap: 8, align: "baseline", mt: 8, mb: 2, w: "full" }, [
+    ui.row({ gap: 8, align: "center", mt: 8, mb: 2, w: "full" }, [
       ui.text(title, { size: 12, weight: "medium", color: "text-weaker" }),
       hint ? ui.text(hint, { size: 12, color: "text-weaker" }) : null,
     ])
@@ -96,7 +96,7 @@ function registerToggle(ctx, shared) {
       { key: `plugin-${plugin.id}`, w: "full", gap: 12, align: "center", py: 6, opacity: dim ? 0.6 : 1 },
       [
         ui.col({ gap: 2, grow: 1, minW: 0 }, [
-          ui.row({ gap: 8, align: "baseline", w: "full" }, [
+          ui.row({ gap: 8, align: "center", w: "full" }, [
             ui.text(plugin.label, { size: 13, weight: "medium", color: "text-base", truncate: true }),
             plugin.version ? ui.text(plugin.version, { size: 12, color: "text-weaker" }) : null,
           ]),
@@ -147,7 +147,7 @@ function registerToggle(ctx, shared) {
         onPress: () => pick(skill.id),
       },
       [
-        ui.row({ gap: 8, align: "baseline", w: "full" }, [
+        ui.row({ gap: 8, align: "center", w: "full" }, [
           ui.text(skill.name, { size: 13, weight: "medium", color: "text-base" }),
           ui.text(skill.source === "plugin" ? T("fromPlugin") : skill.id, { size: 12, color: "text-weaker" }),
           ui.spacer({ grow: 1 }),
@@ -216,7 +216,7 @@ function registerToggle(ctx, shared) {
     render: (view) => {
       const locale = I18n.Locale().id
       return view.Memo("toggle", `${changed.Version()}:${locale}`, () =>
-        ui.frame({ key: "toggle-root", w: "full", h: "full", pad: 16, gap: 12, focusReturn: true }, [
+        ui.frame({ key: "toggle-root", w: "full", h: "full", pad: 16, gap: 12 }, [
           ui.dialogHeader({ title: T("toggle") }),
           ui.col({ key: "toggle-body", w: "full", grow: 1, gap: 2, scrollY: true }, body()),
           ui.row({ w: "full", gap: 8, align: "center" }, [

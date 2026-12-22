@@ -233,7 +233,7 @@ function registerMarket(ctx, shared) {
         "confirm-install",
         `${locale}`,
         () =>
-          ui.frame({ key: "confirm-install", w: 460, pad: 16, gap: 12, focusReturn: true }, [
+          ui.frame({ key: "confirm-install", w: 460, pad: 16, gap: 12 }, [
             ui.dialogHeader({ title: T("confirmTitle") }),
             ui.text(T("confirmBody"), { size: 13, lineHeight: 20, color: "text-base", wrap: true }),
             ui.col({ gap: 4 }, [
@@ -284,7 +284,7 @@ function registerMarket(ctx, shared) {
             },
           })
 
-        return ui.frame({ key: "filters-root", w: "full", h: "full", pad: 16, gap: 12, focusReturn: true }, [
+        return ui.frame({ key: "filters-root", w: "full", h: "full", pad: 16, gap: 12 }, [
           ui.dialogHeader({ title: T("filters") }),
           ui.col({ w: "full", grow: 1, gap: 14, scrollY: true }, [
             section(T("sortField"), [
@@ -357,7 +357,7 @@ function registerMarket(ctx, shared) {
             onPress: () => System.OpenExternal(`https://www.opendock.net/zh/plugins/${entry.name}/`),
           },
           [
-            ui.row({ gap: 6, align: "baseline", wrap: true }, [
+            ui.row({ gap: 6, align: "center", wrap: true }, [
               ui.text(entry.title, { size: 14, weight: "semibold", color: "text-strong" }),
               entry.version ? ui.text(`v${entry.version}`, { size: 11, color: "text-weaker" }) : null,
               entry.installed ? ui.text(`✓ ${T("installedBadge")}`, { size: 11, color: "status-success" }) : null,
@@ -423,8 +423,7 @@ function registerMarket(ctx, shared) {
     )
   }
 
-  const renderPage = (view) => {
-    const narrow = Layout.Narrow()
+  const renderPage = (view, narrow) => {
     const items = pending()
     const cats = state.categories
     const rows = state.rows
@@ -453,7 +452,7 @@ function registerMarket(ctx, shared) {
 
     return ui.col({ key: "market-page", w: "full", pad: 16, gap: 12 }, [
       ui.row({ key: "top", w: "full", gap: 8, align: "center", wrap: true }, [
-        ui.row({ gap: 6, align: "baseline", wrap: true, grow: 1 }, [
+        ui.row({ gap: 6, align: "center", wrap: true, grow: 1 }, [
           ui.text(T("source"), { size: 12, color: "text-weaker" }),
           ui.box(
             { cursor: "pointer", role: "link", onPress: () => System.OpenExternal("https://www.opendock.net/zh/plugins/") },
@@ -581,7 +580,7 @@ function registerMarket(ctx, shared) {
       }
       const narrow = Layout.Narrow()
       const version = `${changed.Version()}:${listsStore.Version()}:${header.Version()}:${locale}:${narrow}`
-      return view.Memo("plugin-market", version, () => renderPage(view))
+      return view.Memo("plugin-market", version, () => renderPage(view, narrow))
     },
   })
 
