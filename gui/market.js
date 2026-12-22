@@ -565,7 +565,7 @@ function registerMarket(ctx, shared) {
           grow: 1,
           placeholder: T("searchHint"),
           icon: "magnifying-glass",
-          clearable: true,
+          clearable: editor.Text().length > 0,
         }),
         ui.button({
           key: "filters",
@@ -629,7 +629,7 @@ function registerMarket(ctx, shared) {
         }, 0)
       }
       const narrow = Layout.Narrow()
-      const version = `${changed.Version()}:${listsStore.Version()}:${header.Version()}:${locale}:${narrow}`
+      const version = `${changed.Version()}:${listsStore.Version()}:${header.Version()}:${editor.Version()}:${locale}:${narrow}`
       return view.Memo("plugin-market", version, () => renderPage(view, narrow))
     },
   })

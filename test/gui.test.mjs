@@ -123,6 +123,9 @@ const editor = {
   Text() {
     return this.text
   },
+  Version() {
+    return this.text.length
+  },
   SetText(v) {
     this.text = v
   },
@@ -227,8 +230,12 @@ assert.equal(init.half, "window")
 init.setup(ctx)
 console.log("registered:", Object.fromEntries(Object.entries(contributions).map(([k, v]) => [k, v.map((x) => x.id)])))
 
+const memoVersions = new Map()
 const view = {
-  Memo: (key, version, build) => build(),
+  Memo: (key, version, build) => {
+    memoVersions.set(key, version)
+    return build()
+  },
   Handler: (fn) => fn,
 }
 
@@ -342,6 +349,14 @@ editor.SetText("")
 editor.Changed.Fire("")
 await new Promise((r) => setTimeout(r, 230))
 assert.equal(rpcCalls.filter((c) => c.method === "market").at(-1).input.query, "", "clearing the field reloads the full list")
+// The page memo version must include the editor's version or Rune keeps drawing the old field content.
+editor.SetText("版本")
+const beforeVersion = memoVersions.get("plugin-market")
+page.render(view, {})
+assert.notEqual(memoVersions.get("plugin-market"), beforeVersion, "editor changes invalidate the page memo")
+editor.SetText("")
+editor.Changed.Fire("")
+await new Promise((r) => setTimeout(r, 230))
 console.log("search input ok")
 
 // 4) Toggle dialog renders and interactions work.
