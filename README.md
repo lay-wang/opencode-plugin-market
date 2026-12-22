@@ -9,9 +9,14 @@ The desktop app can list what you already have, but there is no way to *discover
 
 ## Install
 
-```sh
-opencode plugin add opencode-plugin-market
-```
+Check your OpenCode Desktop version first — the GUI formats are not compatible across the 2.6 boundary:
+
+| OpenCode Desktop | Install | GUI format |
+| --- | --- | --- |
+| 2.6.4 or newer | `opencode plugin add opencode-plugin-market` (0.6.0+) | PsychoScript `plugin.toml` |
+| older than 2.6.4 | `opencode plugin add opencode-plugin-market@0.5.5` | legacy Electron `.cjs` |
+
+0.6.0 requires the PsychoScript GUI introduced around OpenCode 2.6; older hosts cannot load its Settings page, header icon or Toggle dialog. 0.5.5 is the last release with the legacy GUI. The plugin version is independent of the OpenCode version number.
 
 Open **Settings › Plugin Market**. The catalog loads on first open and is cached for 12 hours.
 
@@ -31,8 +36,8 @@ Open **Settings › Plugin Market**. The catalog loads on first open and is cach
 
 ## Requirements
 
-- OpenCode desktop 2.6.4 or newer (the GUI is a Psychoscript `plugin.toml` plugin, contract 1.22; Electron `.cjs` bundles no longer load).
-- Network access to `www.opendock.net` for the catalog.
+- OpenCode Desktop 2.6.4 or newer for 0.6.0 (the GUI is a PsychoScript `plugin.toml` plugin, contract 1.22; Electron `.cjs` bundles no longer load). On older releases, pin `opencode-plugin-market@0.5.5`.
+- Network access to `www.opendock.net` for a fresh catalog; the last cached catalog keeps working offline.
 
 ## Notes
 
