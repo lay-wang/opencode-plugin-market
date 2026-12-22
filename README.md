@@ -38,8 +38,8 @@ Open **Settings › Plugin Market**. The catalog loads on first open and is cach
 
 ## Requirements
 
-- OpenCode desktop 2.2 or newer.
-- Network access to jsDelivr or GitHub for the catalog.
+- OpenCode desktop 2.6.4 or newer (the GUI is a Psychoscript `plugin.toml` plugin, contract 1.22; Electron `.cjs` bundles no longer load).
+- Network access to `www.opendock.net` for the catalog.
 
 ## Notes
 
@@ -53,9 +53,10 @@ Open **Settings › Plugin Market**. The catalog loads on first open and is cach
 
 ## Development
 
+The GUI half is plain CommonJS (no build step): `gui/plugin.toml` plus `gui/init.js`, `gui/market.js`, `gui/toggle.js`, catalogs in `gui/locales/`, the icon in `gui/icons/logo.svg`. The server half lives in `src/` and exposes RPC under `plugin-market`.
+
 ```sh
-npm install
-npm run build     # bundles the GUI into dist/gui-experimental.cjs
+npm test
 ```
 
 Point `plugins` in `~/.config/opencode/opencode.jsonc` at this directory to load it from source.
@@ -65,7 +66,7 @@ Point `plugins` in `~/.config/opencode/opencode.jsonc` at this directory to load
 Publishing is done by hand, so the tarball on npm is exactly what the tag points at.
 
 ```sh
-npm test && npm run build
+npm test
 git commit -am "…" && git tag -a v0.2.3 -m "0.2.3"
 git push origin main v0.2.3
 npm publish --access public --registry=https://registry.npmjs.org
