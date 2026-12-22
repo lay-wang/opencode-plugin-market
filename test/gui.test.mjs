@@ -329,6 +329,21 @@ const lastMarket = rpcCalls.filter((c) => c.method === "market").at(-1)
 assert.equal(lastMarket.input.sort, "downloads")
 console.log("filters dialog ok")
 
+// 3b) Search reacts to editor typing (debounced) and Enter, with the query passed to the server.
+editor.SetText("插件市场")
+editor.Changed.Fire("插件市场")
+await new Promise((r) => setTimeout(r, 230))
+assert.equal(rpcCalls.filter((c) => c.method === "market").at(-1).input.query, "插件市场", "typing triggers a search")
+editor.SetText("tavily")
+editor.Submitted.Fire("tavily")
+await new Promise((r) => setTimeout(r, 20))
+assert.equal(rpcCalls.filter((c) => c.method === "market").at(-1).input.query, "tavily", "Enter triggers a search")
+editor.SetText("")
+editor.Changed.Fire("")
+await new Promise((r) => setTimeout(r, 230))
+assert.equal(rpcCalls.filter((c) => c.method === "market").at(-1).input.query, "", "clearing the field reloads the full list")
+console.log("search input ok")
+
 // 4) Toggle dialog renders and interactions work.
 const toggle = contributions.dialogs.find((d) => d.id === "toggle")
 const slide = contributions.slots[0]
@@ -364,6 +379,7 @@ rpcResults.setEnabled = () => ({ ok: true, error: null })
 // skill row description is one-line ellipsis, with noWrap so Rune does not reserve blank wrapped height
 const skillNode = find(toggle.render(view, {}), (n) => n.props?.key === "skill-demo-skill")
 assert.ok(skillNode)
+assert.equal(skillNode.type, "col", "skill row is a flex column, not a plain block box")
 const skillDesc = find(skillNode, (n) => n.type === "text" && n.props?.noWrap === true && n.props?.truncate === true)
 assert.ok(skillDesc, "skill description uses noWrap with truncate")
 console.log("toggle dialog ok")

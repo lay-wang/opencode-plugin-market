@@ -135,6 +135,17 @@ function registerMarket(ctx, shared) {
     }
   }
 
+  // The editor's own signals are what the host fires while typing / on Enter; filter as the text settles.
+  let searchTimer
+  editor.Changed.Connect(() => {
+    clearTimeout(searchTimer)
+    searchTimer = setTimeout(() => void load(), 180)
+  })
+  editor.Submitted.Connect(() => {
+    clearTimeout(searchTimer)
+    void load()
+  })
+
   const refreshUpdates = async () => {
     try {
       const next = await rpc(Server, "updates", {})
@@ -554,7 +565,7 @@ function registerMarket(ctx, shared) {
           grow: 1,
           placeholder: T("searchHint"),
           icon: "magnifying-glass",
-          onSubmit: () => void load(),
+          clearable: true,
         }),
         ui.button({
           key: "filters",

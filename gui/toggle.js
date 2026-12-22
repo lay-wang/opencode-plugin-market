@@ -142,7 +142,7 @@ function registerToggle(ctx, shared) {
   }
 
   const skillRow = (skill) =>
-    ui.box(
+    ui.col(
       {
         key: `skill-${skill.id}`,
         role: "button",
