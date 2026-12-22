@@ -241,7 +241,17 @@ let memo: Catalog | undefined
 async function cachedCatalog(): Promise<Catalog | undefined> {
   try {
     const value = JSON.parse(await fs.readFile(cachePath, "utf8"))
-    if (value.v === CACHE_V && Array.isArray(value.items)) return value
+    // v6 differs only by the derived tuiOnly field; keeping it readable avoids an empty page when the API is down.
+    if ((value.v !== CACHE_V && value.v !== 6) || !Array.isArray(value.items)) return undefined
+    const items = (value.items as Array<Partial<Entry>>).map((entry) => {
+      const surfaces = Array.isArray(entry.surfaces) ? entry.surfaces.map(String) : []
+      return {
+        ...entry,
+        surfaces,
+        tuiOnly: typeof entry.tuiOnly === "boolean" ? entry.tuiOnly : !desktop(surfaces),
+      } as Entry
+    })
+    return { ...(value as Catalog), items }
   } catch {}
   return undefined
 }

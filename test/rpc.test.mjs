@@ -270,6 +270,42 @@ try {
   const offline = await freshHandlers.toggles({}, { signal: new AbortController().signal, error: () => new Error("unexpected") })
   assert.equal(offline.plugins.find((row) => row.spec === "cached-only-plugin")?.description, "from cache", "toggles uses the cached catalog without fetching")
   globalThis.fetch = previousFetch
+  // An older v6 cache has no tuiOnly field but must still render offline, with the flag derived on read.
+  const legacyItem = {
+    name: "legacy-item",
+    title: "Legacy",
+    version: "0.1.0",
+    owner: "o",
+    avatar: null,
+    description: "legacy",
+    descriptionZh: "",
+    stars: 1,
+    downloads: 2,
+    score: 3,
+    category: "tools",
+    label: "Tools",
+    labelZh: "工具",
+    opencode: "v2",
+    surfaces: ["tui"],
+    health: "ok",
+    pushedAt: Date.now(),
+    keywords: "opencode-plugin",
+  }
+  await writeFile(join(cacheDir, ".catalog.json"), JSON.stringify({ v: 6, at: Date.now(), items: [legacyItem], categories: [] }))
+  globalThis.fetch = async () => {
+    throw new Error("v6 cache must not require the network")
+  }
+  const legacy = await import(new URL("../src/index.ts?fresh=legacy", import.meta.url).href)
+  let legacyHandlers
+  await legacy.default.setup({
+    plugin: { list: async () => [] },
+    skill: { list: async () => [] },
+    rpc: { register: async (_def, map) => (legacyHandlers = map) },
+  })
+  const legacyRows = await legacyHandlers.market({ ...query, opencode: null, limit: 5 }, { signal: new AbortController().signal, error: () => new Error("unexpected") })
+  assert.equal(legacyRows.items[0]?.name, "legacy-item", "v6 cache remains readable offline")
+  assert.equal(legacyRows.items[0]?.tuiOnly, true, "v6 entries get tuiOnly derived on read")
+  globalThis.fetch = previousFetch
   console.log("rpc contract checks passed")
 } finally {
   globalThis.fetch = previousFetch
