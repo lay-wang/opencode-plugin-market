@@ -27,8 +27,10 @@ export function pairDisabled(specs: readonly string[]): Map<string, string> {
     if (!line.startsWith("-") || pairs.has(line)) continue
     const inner = bareSpec(line.slice(1))
     if (!inner) continue
-    const candidates = active.filter((spec) => !taken.has(spec) && core(bareSpec(spec)) === inner)
-    if (candidates.length !== 1) continue
+    // Ambiguity is global: an exact-paired package still owns its core name, so a shorthand line that could
+    // mean either package pairs neither.
+    const candidates = active.filter((spec) => core(bareSpec(spec)) === inner)
+    if (candidates.length !== 1 || taken.has(candidates[0])) continue
     pairs.set(line, candidates[0])
     taken.add(candidates[0])
   }

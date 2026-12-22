@@ -28,8 +28,9 @@ try {
   const { default: plugin } = await import("../src/index.ts")
   let definition
   let handlers
+  let runtime = []
   await plugin.setup({
-    plugin: { list: async () => [] },
+    plugin: { list: async () => runtime },
     skill: { list: async () => [] },
     rpc: {
       register: async (def, map) => {
@@ -132,6 +133,23 @@ try {
   assert.match(await readFile(configPath, "utf8"), /"-x"/, "setEnabled wrote the disabled line")
   assert.deepEqual(await call("uninstall", { name: "x" }), { ok: false, error: "err.notConfigured" }, "uninstall not configured")
   assert.deepEqual(await call("removeSpec", { spec: "-absent", id: "nobody" }), { ok: false, error: "err.notConfigured" }, "removeSpec not configured")
+
+  // Exact runtime matching and scope-preserving ids for rows without a runtime match.
+  await writeFile(configPath, '{\n  "plugins": ["foo", "@scope/thing", "opencode-foo"]\n}\n')
+  runtime = [
+    { id: "opencode-foo", source: { target: "opencode-foo" }, state: { status: "active" } },
+  ]
+  const edge = await call("toggles", {})
+  const foo = edge.plugins.find((row) => row.spec === "foo")
+  const opencodeFoo = edge.plugins.find((row) => row.spec === "opencode-foo")
+  const scoped = edge.plugins.find((row) => row.spec === "@scope/thing")
+  assert.ok(foo && opencodeFoo && scoped, "toggles rows for foo, opencode-foo and scoped thing")
+  assert.notEqual(foo.id, "opencode-foo", "foo does not match the opencode-foo runtime entry")
+  assert.equal(foo.status, "failed", "unloadable foo is reported as failed, not active")
+  assert.equal(foo.id, "foo", "unmatched plain spec keeps its name")
+  assert.equal(opencodeFoo.id, "opencode-foo", "opencode-foo keeps its exact runtime match")
+  assert.equal(opencodeFoo.status, "active", "opencode-foo is active")
+  assert.equal(scoped.id, "@scope/thing", "unmatched scoped spec keeps its scope")
   console.log("rpc contract checks passed")
 } finally {
   globalThis.fetch = previousFetch

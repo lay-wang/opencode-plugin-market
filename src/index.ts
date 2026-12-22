@@ -390,7 +390,7 @@ export default Plugin.define({
     const find = (runtime: Runtime[], spec: string) =>
       runtime.find((plugin) => {
         const target = String(plugin.source.target ?? plugin.source.path ?? plugin.id)
-        return bareSpec(target) === bareSpec(spec) || bareSpec(target).endsWith(bareSpec(spec))
+        return bareSpec(target) === bareSpec(spec)
       })
 
     /** Waits until the runtime agrees that a spec is loaded (or gone), so the list never shows a stale answer. */
@@ -612,7 +612,7 @@ export default Plugin.define({
         const match = find(runtime, spec)
         const offSpec = offBySpec.get(spec)
         if (offSpec) used.add(offSpec)
-        const id = match?.id ?? (offSpec ? bareSpec(offSpec.slice(1)) : core(bareSpec(spec)))
+        const id = match?.id ?? (offSpec ? bareSpec(offSpec.slice(1)) : bareSpec(spec))
         if (id === SELF || id === "opencode-plugin-market") continue
         plugins.push({
           id,

@@ -92,6 +92,12 @@ assert.equal(pairDisabled(["foo", "-opencode-foo"]).size, 0, "disable: opencode-
 assert.equal(pairDisabled(["@a/opencode-foo", "@a/foo", "-foo"]).size, 0, "disable: ambiguous shorthand pairs nothing")
 const exact = pairDisabled(["foo", "opencode-foo", "-opencode-foo"])
 assert.equal(exact.get("-opencode-foo"), "opencode-foo", "disable: exact match wins over shorthand ambiguity")
+const sharedOne = pairDisabled(["opencode-foo", "@a/opencode-foo", "-opencode-foo", "-foo"])
+assert.equal(sharedOne.get("-opencode-foo"), "opencode-foo", "disable: exact pair still works")
+assert.equal(sharedOne.has("-foo"), false, "disable: shorthand stays unpaired when another active package shares its core name")
+const sharedTwo = pairDisabled(["@a/opencode-foo", "@a/foo", "-@a/opencode-foo", "-foo"])
+assert.equal(sharedTwo.get("-@a/opencode-foo"), "@a/opencode-foo", "disable: scoped exact pair works")
+assert.equal(sharedTwo.has("-foo"), false, "disable: shorthand stays unpaired when a paired package shares its core name")
 console.log("disable pairing checks passed")
 
 // Where a package's downloaded copies live, so uninstalling can remove them.
