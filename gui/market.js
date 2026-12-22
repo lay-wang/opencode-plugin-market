@@ -367,7 +367,7 @@ function registerMarket(ctx, shared) {
         ui.text(`${entry.owner} · ↓${compact(entry.downloads)} · ★${compact(entry.stars)}`, {
           size: 11,
           color: "text-weaker",
-          truncate: true,
+          noWrap: true, truncate: true,
           w: "full",
         }),
         ui.text(descOf(entry), { size: 12, lineHeight: 18, color: "text-weak", wrap: true, maxLines: 3, grow: 1, w: "full" }),

@@ -744,7 +744,7 @@ export default Plugin.define({
     type Job = { state: "running" | "done"; ok: boolean; error: string | null }
     const jobs = new Map<string, Job>()
     const startJob = (run: (input: { name: string }) => Promise<{ ok: boolean; error: string | null }>) =>
-      (input: { name: string }) => {
+      async (input: { name: string }) => {
         if (mutating) return busy
         mutating = true
         jobs.set(input.name, { state: "running", ok: false, error: null })
@@ -756,7 +756,7 @@ export default Plugin.define({
           })
         return { ok: true, error: null }
       }
-    const job = (input: { name: string }): Job => jobs.get(input.name) ?? { state: "done", ok: true, error: null }
+    const job = async (input: { name: string }): Promise<Job> => jobs.get(input.name) ?? { state: "done", ok: true, error: null }
 
     await ctx.rpc.register(Market, {
       market,

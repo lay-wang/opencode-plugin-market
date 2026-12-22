@@ -97,11 +97,11 @@ function registerToggle(ctx, shared) {
       [
         ui.col({ gap: 2, grow: 1, minW: 0 }, [
           ui.row({ gap: 8, align: "center", w: "full" }, [
-            ui.text(plugin.label, { size: 13, weight: "medium", color: "text-base", truncate: true }),
+            ui.text(plugin.label, { size: 13, weight: "medium", color: "text-base", noWrap: true, truncate: true }),
             plugin.version ? ui.text(plugin.version, { size: 12, color: "text-weaker" }) : null,
           ]),
           plugin.description
-            ? ui.text(plugin.description, { size: 12, color: "text-weak", truncate: true, w: "full" })
+            ? ui.text(plugin.description, { size: 12, color: "text-weak", noWrap: true, truncate: true, w: "full" })
             : null,
           plugin.status === "failed"
             ? ui.text(plugin.error || T("failed"), { size: 12, color: "status-danger", wrap: true, w: "full" })
@@ -154,7 +154,7 @@ function registerToggle(ctx, shared) {
           ui.text(T("insert"), { size: 12, color: "text-weaker" }),
         ]),
         skill.description
-          ? ui.text(skill.description, { size: 12, color: "text-weak", truncate: true, w: "full" })
+          ? ui.text(skill.description, { size: 12, color: "text-weak", noWrap: true, truncate: true, w: "full" })
           : null,
       ],
     )
