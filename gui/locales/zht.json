@@ -102,5 +102,6 @@
   "showToggleDesc": "在会话标题栏显示插件开关按钮。",
   "err.noJob": "安裝任務已找不到（外掛服務可能重新載入過）。請先查看「已安裝」再重試。",
   "err.jobTimeout": "等待安裝完成逾時。請先查看「已安裝」再重試。",
-  "err.configNoPlugins": "設定檔裡找不到 plugins 陣列。"
+  "err.configNoPlugins": "設定檔裡找不到 plugins 陣列。",
+  "err.notConverged": "設定已修改，但伺服器沒有在預期時間內確認生效。請重新載入後再試。"
 }

@@ -140,6 +140,9 @@ assert.match(added, /"plugins": \[\n {4}"opencode-seatbelt",/, "add: existing in
 assert.match(added, /a url https:\/\/x\.dev\/a/, "add: comments untouched")
 assert.equal(removeEntry(added, "-thing"), multi, "remove: restores the file byte for byte")
 
+const three = `{\n  "plugins": [\n    "a",\n    "b",\n    "c"\n  ]\n}\n`
+assert.deepEqual(pluginsOf(removeEntry(three, "b")), ["a", "c"], "jsonc: removing a middle entry keeps the comma after the first")
+assert.match(removeEntry(three, "b"), /"a",\n    "c"/, "jsonc: middle removal does not touch the previous comma")
 const inline = `{"plugins": ["a", "b"], "theme": "dark"}`
 assert.equal(addEntry(inline, "-b"), `{"plugins": ["a", "b", "-b"], "theme": "dark"}`, "add: one-line array stays one line")
 assert.equal(removeEntry(`{"plugins": ["a", "b", "-b"]}`, "-b"), `{"plugins": ["a", "b"]}`, "remove: one-line trailing entry")
@@ -152,5 +155,46 @@ assert.equal(
 )
 assert.equal(removeEntry(multi, "-absent"), multi, "remove: an absent entry changes nothing")
 assert.throws(() => addEntry(`{"theme": "dark"}`, "-x"), /err\.configNoPlugins/, "add: no plugins array is an error, not a silent write")
+
+// Real JSONC has trailing commas, and comments or strings may contain the key text.
+const tricky = `{
+  // "plugins": ["not-this-one"]
+  "note": "\\"plugins\\": [\\"not-this-one\\"]",
+  "plugins": [
+    "a",
+  ],
+}
+`
+assert.deepEqual(pluginsOf(tricky), ["a"], "jsonc: trailing commas, comments and strings parse")
+const trickyAdded = addEntry(tricky, "b")
+assert.deepEqual(pluginsOf(trickyAdded), ["a", "b"], "jsonc: add edits the real plugins array")
+assert.match(trickyAdded, /not-this-one/, "jsonc: comment and string stay untouched")
+assert.deepEqual(pluginsOf(removeEntry(trickyAdded, "b")), ["a"], "jsonc: remove edits the real plugins array")
+// A trailing comment after the last entry must not swallow the new comma; comments mentioning an entry are untouched.
+const commented = `{\n  "plugins": [\n    "a" // keep\n  ]\n}\n`
+const commentedAdded = addEntry(commented, "b")
+assert.deepEqual(pluginsOf(commentedAdded), ["a", "b"], "jsonc: add after a line comment keeps valid syntax")
+assert.match(commentedAdded, /"a", \/\/ keep/, "jsonc: comma goes before the trailing comment")
+const commentOnly = `{\n  "plugins": [\n    // keep only\n  ]\n}\n`
+const commentOnlyAdded = addEntry(commentOnly, "b")
+assert.deepEqual(pluginsOf(commentOnlyAdded), ["b"], "jsonc: add into a comment-only array")
+assert.match(commentOnlyAdded, /keep only/, "jsonc: comment-only array keeps its comment")
+const inlineComment = `{"plugins": ["a", /* keep */]}`
+assert.deepEqual(pluginsOf(addEntry(inlineComment, "b")), ["a", "b"], "jsonc: inline block comment after entry")
+assert.deepEqual(pluginsOf(addEntry(`{"plugins": [/* keep */]}`, "b")), ["b"], "jsonc: inline comment-only array")
+const danglingAfterComment = `{\n  "plugins": [\n    "a", // keep\n    "b"\n  ]\n}\n`
+const afterCommentRemoved = removeEntry(danglingAfterComment, "b")
+assert.deepEqual(pluginsOf(afterCommentRemoved), ["a"], "jsonc: removing last entry drops comma before a comment")
+assert.doesNotMatch(afterCommentRemoved, /"a",/, "jsonc: dangling comma before comment is removed")
+const trailingComment = `{\n  "plugins": [\n    "a",\n    "b"\n    // keep\n  ]\n}\n`
+assert.deepEqual(pluginsOf(removeEntry(trailingComment, "b")), ["a"], "jsonc: removing last entry drops comma before trailing comment")
+const otherArray = `{\n  "other": [\n    1,\n  ],\n  "plugins": [\n    "a",\n    "b"\n  ]\n}\n`
+const otherRemoved = removeEntry(otherArray, "b")
+assert.deepEqual(pluginsOf(otherRemoved), ["a"], "jsonc: plugins entry removed")
+assert.match(otherRemoved, /"other": \[\n    1,\n  \]/, "jsonc: unrelated array comma is untouched")
+const mention = `{\n  "plugins": [\n    // mention "b" here\n    "a",\n    "b"\n  ]\n}\n`
+const mentionRemoved = removeEntry(mention, "b")
+assert.deepEqual(pluginsOf(mentionRemoved), ["a"], "jsonc: remove ignores the same text in a comment")
+assert.match(mentionRemoved, /mention "b" here/, "jsonc: comment mentioning the entry is untouched")
 console.log("config: plugin switch edits round-trip")
 

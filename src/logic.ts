@@ -9,7 +9,7 @@ export const bareSpec = (spec: string) => spec.replace(/@[^@/]*$/, "")
 /**
  * Pairs `-id` lines with the package they disable. Exact names are tried first (with versions dropped, so
  * `-@scope/thing@1.2.3` pairs with `@scope/thing`); only then the runtime shorthand (`-tavily` for
- * `opencode-tavily`), and only when exactly one unpaired package has that core name.
+ * `opencode-tavily`), and only when exactly one active package in the whole config has that core name.
  */
 export function pairDisabled(specs: readonly string[]): Map<string, string> {
   const active = specs.filter((spec) => !spec.startsWith("-"))
@@ -46,10 +46,6 @@ export function cacheSlot(name: string): { dir: string; prefix: string } {
   if (name.startsWith("@") && slash > 0) return { dir: name.slice(0, slash), prefix: `${name.slice(slash + 1)}@` }
   return { dir: "", prefix: `${name}@` }
 }
-
-/** The `-id` line that switches this package off, under any of the spellings `disableIndex` knows. */
-export const offLine = (index: Map<string, string>, spec: string) =>
-  index.get(spec) ?? index.get(bareSpec(spec)) ?? index.get(core(bareSpec(spec)))
 
 /** Package names identify plugins exactly; `opencode-foo` and `foo` are different packages. */
 export const samePackage = (a: string, b: string) => a === b
@@ -100,20 +96,45 @@ export const newer = (latest: string, current: string) => {
 
 /* ---------- opencode.jsonc ---------- */
 
-// Comments and strings are skipped so the scanner never trips on a URL or a quote in a comment.
+const stringEnd = (src: string, start: number) => {
+  let j = start + 1
+  while (j < src.length) {
+    if (src[j] === "\\") j += 2
+    else if (src[j] === '"') return j + 1
+    else j++
+  }
+  return src.length
+}
+
+const skipTrivia = (src: string, start: number) => {
+  let i = start
+  while (i < src.length) {
+    const c = src[i]
+    if (/\s/.test(c)) {
+      i++
+      continue
+    }
+    if (c === "/" && src[i + 1] === "/") {
+      while (i < src.length && src[i] !== "\n") i++
+      continue
+    }
+    if (c === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2)
+      i = end < 0 ? src.length : end + 2
+      continue
+    }
+    break
+  }
+  return i
+}
+
+// Comments and strings are skipped, and trailing commas are dropped, so JSON.parse matches what the editor accepts.
 export function stripJsonc(src: string): string {
   let out = ""
   for (let i = 0; i < src.length; ) {
     const c = src[i]
     if (c === '"') {
-      let j = i + 1
-      while (j < src.length) {
-        if (src[j] === "\\") j += 2
-        else if (src[j] === '"') {
-          j++
-          break
-        } else j++
-      }
+      const j = stringEnd(src, i)
       out += src.slice(i, j)
       i = j
       continue
@@ -130,7 +151,27 @@ export function stripJsonc(src: string): string {
     out += c
     i++
   }
-  return out
+  let clean = ""
+  for (let i = 0; i < out.length; ) {
+    const c = out[i]
+    if (c === '"') {
+      const j = stringEnd(out, i)
+      clean += out.slice(i, j)
+      i = j
+      continue
+    }
+    if (c === ",") {
+      let j = i + 1
+      while (j < out.length && /\s/.test(out[j])) j++
+      if (out[j] === "}" || out[j] === "]") {
+        i++
+        continue
+      }
+    }
+    clean += c
+    i++
+  }
+  return clean.replace(/^\uFEFF/, "")
 }
 
 export function pluginsOf(src: string): unknown[] {
@@ -142,25 +183,48 @@ export function pluginsOf(src: string): unknown[] {
   }
 }
 
+// Finds the top-level `"key":` token, skipping strings and comments. Returns the index just after the colon.
+const findKey = (src: string, key: string): number => {
+  const literal = JSON.stringify(key)
+  let depth = 0
+  for (let i = 0; i < src.length; ) {
+    const c = src[i]
+    if (c === '"') {
+      const j = stringEnd(src, i)
+      if (depth === 1 && src.slice(i, j) === literal) {
+        const at = skipTrivia(src, j)
+        if (src[at] === ":") return at + 1
+      }
+      i = j
+      continue
+    }
+    if (c === "/" && src[i + 1] === "/") {
+      while (i < src.length && src[i] !== "\n") i++
+      continue
+    }
+    if (c === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2)
+      i = end < 0 ? src.length : end + 2
+      continue
+    }
+    if (c === "{") depth++
+    else if (c === "}") depth--
+    i++
+  }
+  return -1
+}
+
 /** Bounds of the `plugins` array literal, `[` through `]`. */
 export function arraySpan(src: string, key = "plugins"): { open: number; close: number } | null {
-  const keyAt = new RegExp(`"${key}"\\s*:`).exec(src)
-  if (!keyAt) return null
-  const open = src.indexOf("[", keyAt.index + keyAt[0].length)
-  if (open < 0) return null
+  const after = findKey(src, key)
+  if (after < 0) return null
+  const open = skipTrivia(src, after)
+  if (src[open] !== "[") return null
   let depth = 0
   for (let i = open; i < src.length; ) {
     const c = src[i]
     if (c === '"') {
-      let j = i + 1
-      while (j < src.length) {
-        if (src[j] === "\\") j += 2
-        else if (src[j] === '"') {
-          j++
-          break
-        } else j++
-      }
-      i = j
+      i = stringEnd(src, i)
       continue
     }
     if (c === "/" && src[i + 1] === "/") {
@@ -181,36 +245,101 @@ export function arraySpan(src: string, key = "plugins"): { open: number; close: 
 
 const lineIndent = (src: string, at: number) => src.slice(src.lastIndexOf("\n", at - 1) + 1, at).match(/^[ \t]*/)?.[0] ?? ""
 
+// Last real token inside an array body, skipping whitespace, strings and comments.
+const lastToken = (src: string, start: number, end: number): { end: number; char: string } | null => {
+  let last: { end: number; char: string } | null = null
+  for (let i = start; i < end; ) {
+    const c = src[i]
+    if (c === '"') {
+      const j = Math.min(stringEnd(src, i), end)
+      last = { end: j, char: '"' }
+      i = j
+      continue
+    }
+    if (c === "/" && src[i + 1] === "/") {
+      while (i < end && src[i] !== "\n") i++
+      continue
+    }
+    if (c === "/" && src[i + 1] === "*") {
+      const close = src.indexOf("*/", i + 2)
+      i = close < 0 ? end : Math.min(close + 2, end)
+      continue
+    }
+    if (/\s/.test(c)) {
+      i++
+      continue
+    }
+    last = { end: i + 1, char: c }
+    i++
+  }
+  return last
+}
+
 export function addEntry(src: string, entry: string): string {
   const span = arraySpan(src)
   if (!span) throw new Error("err.configNoPlugins")
   const literal = JSON.stringify(entry)
   const body = src.slice(span.open + 1, span.close)
-  const head = src.slice(0, span.close).replace(/\s+$/, "")
-  if (!body.includes("\n")) return head + (head.endsWith("[") || head.endsWith(",") ? "" : ", ") + literal + src.slice(span.close)
+  const last = lastToken(src, span.open + 1, span.close)
+  // The comma goes right after the last real value, never after a trailing comment.
+  const prefix = last && last.char !== "," ? src.slice(0, last.end) + "," + src.slice(last.end, span.close) : src.slice(0, span.close)
+  const head = prefix.replace(/\s+$/, "")
+  if (!body.includes("\n")) {
+    const gap = !last
+      ? head.endsWith("[") ? "" : " "
+      : last.char === "," && head.endsWith(",") ? "" : " "
+    return head + gap + literal + src.slice(span.close)
+  }
   // A "-id" entry only disables a plugin that loads before it, so new entries go last.
   const entryIndent = /^\n([ \t]*)\S/.exec(body)?.[1] ?? `${lineIndent(src, span.close)}  `
-  const comma = head.endsWith("[") || head.endsWith(",") ? "" : ","
-  return head + comma + `\n${entryIndent}${literal}\n${lineIndent(src, span.close)}` + src.slice(span.close)
+  return head + `\n${entryIndent}${literal}\n${lineIndent(src, span.close)}` + src.slice(span.close)
 }
 
 export function removeEntry(src: string, entry: string): string {
   const span = arraySpan(src)
   if (!span) throw new Error("err.configNoPlugins")
   const literal = JSON.stringify(entry)
-  const at = src.indexOf(literal, span.open)
-  if (at < 0 || at > span.close) return src
+  let at = -1
+  // Only a real string token inside the array counts; a comment mentioning the same text is left alone.
+  for (let i = span.open + 1; i < span.close; ) {
+    const c = src[i]
+    if (c === "/" && src[i + 1] === "/") {
+      while (i < span.close && src[i] !== "\n") i++
+      continue
+    }
+    if (c === "/" && src[i + 1] === "*") {
+      const close = src.indexOf("*/", i + 2)
+      i = close < 0 ? span.close : Math.min(close + 2, span.close)
+      continue
+    }
+    if (c === '"') {
+      const j = Math.min(stringEnd(src, i), span.close)
+      if (src.slice(i, j) === literal) {
+        at = i
+        break
+      }
+      i = j
+      continue
+    }
+    i++
+  }
+  if (at < 0) return src
   const end = at + literal.length
   const lineStart = src.lastIndexOf("\n", at - 1) + 1
   const lineEnd = src.indexOf("\n", end)
   const head = src.slice(lineStart, at).trim()
   const tail = (lineEnd < 0 ? src.slice(end) : src.slice(end, lineEnd)).trim()
   // A line holding nothing but the entry goes as a whole, which keeps the file's shape.
-  if (head === "" && (tail === "" || tail === ",") && lineStart > 0 && lineEnd > 0)
-    // Dropping the last element would leave the previous line's comma dangling before `]`.
-    return (src.slice(0, lineStart) + src.slice(lineEnd + 1)).replace(/([ \t]*),([ \t]*\n[ \t]*\])/, "$1$2")
-  const comma = src.slice(span.open, at).match(/,\s*$/)
-  if (comma) return src.slice(0, span.open + comma.index!) + src.slice(end)
+  if (head === "" && (tail === "" || tail === ",") && lineStart > 0 && lineEnd > 0) {
+    const out = src.slice(0, lineStart) + src.slice(lineEnd + 1)
+    const close = span.close - (lineEnd + 1 - lineStart)
+    // Removing the last element also drops its dangling comma, even with a comment between it and `]`.
+    if (lastToken(out, lineStart, close)) return out
+    const prev = lastToken(out, span.open + 1, lineStart)
+    return prev && prev.char === "," ? out.slice(0, prev.end - 1) + out.slice(prev.end) : out
+  }
+  const before = src.slice(span.open, at).match(/,\s*$/)
+  if (before) return src.slice(0, span.open + before.index!) + src.slice(end)
   const after = src.slice(end).match(/^\s*,\s*/)
   return after ? src.slice(0, at) + src.slice(end + after[0].length) : src.slice(0, at) + src.slice(end)
 }
@@ -292,11 +421,9 @@ export type Filters = {
   only: string[] | null
 }
 
-/** Whole days, like the site: a date is in the window when its own day is, whatever the clock time now. */
 /**
- * `v2` is what the page calls "runs here": a plugin for this API version that also has something the desktop app can
- * load. The catalog's `opencode` field alone says nothing about that — a TUI-only sidebar declares v2 and still does
- * nothing in this app.
+ * Whole days, like the site. `v2` is what the page calls "runs here": this API version plus a surface the desktop app
+ * can load; the catalog's `opencode` field alone says nothing about TUI-only plugins.
  */
 export function matches(entry: Filterable, filter: Filters, now = Date.now()): boolean {
   if (filter.category && entry.category !== filter.category) return false

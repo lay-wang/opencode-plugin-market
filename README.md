@@ -61,7 +61,7 @@ Publishing is done by hand, so the tarball on npm is exactly what the tag points
 ```sh
 npm test
 git commit -am "…" && git tag -a v0.6.0 -m "0.6.0"
-git push origin main v0.2.3
+git push origin main v0.6.0
 npm publish --access public --registry=https://registry.npmjs.org
 ```
 

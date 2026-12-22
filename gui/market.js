@@ -251,14 +251,14 @@ function registerMarket(ctx, shared) {
       const locale = I18n.Locale().id
       return view.Memo(
         "confirm-install",
-        `${locale}`,
+        `${locale}:${entry.name}`,
         () =>
           ui.frame({ key: "confirm-install", w: 460, pad: 16, gap: 12 }, [
             ui.dialogHeader({ title: T("confirmTitle") }),
             ui.text(T("confirmBody"), { size: 13, lineHeight: 20, color: "text-base", wrap: true }),
             ui.col({ gap: 4 }, [
               ui.text(`opencode plugin add ${entry.name}`, { size: 12, color: "text-weak", mono: true, wrap: true }),
-              ui.text(`${T("confirmSource")} registry.npmjs.org · ${T("confirmWrites")} opencode.jsonc → plugins[]`, {
+              ui.text(`${T("confirmSource")} registry.npmjs.org · ${T("confirmWrites")} opencode.jsonc / opencode.json → plugins[]`, {
                 size: 12,
                 color: "text-weaker",
                 wrap: true,
@@ -287,7 +287,7 @@ function registerMarket(ctx, shared) {
       const locale = I18n.Locale().id
       return view.Memo(
         "confirm-uninstall",
-        `${locale}`,
+        `${locale}:${entry.name}`,
         () =>
           ui.frame({ key: "confirm-uninstall", w: 460, pad: 16, gap: 12 }, [
             ui.dialogHeader({ title: T("removeTitle") }),
@@ -393,7 +393,7 @@ function registerMarket(ctx, shared) {
       .split(" ")
       .filter((word) => word && word !== "opencode-plugin" && word !== "opencode")
       .slice(0, 3)
-    const tuiOnly = !entry.surfaces.some((surface) => surface === "server" || surface === "gui")
+    const tuiOnly = entry.tuiOnly
     return ui.col(
       { key: `card-${entry.name}`, w: "full", gap: 8, pad: 12, radius: 8, border: "border-weak", borderWidth: 1, fill: "surface-1" },
       [

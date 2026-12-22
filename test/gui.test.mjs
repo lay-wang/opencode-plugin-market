@@ -62,28 +62,32 @@ const signal = () => {
   }
 }
 
-const entry = (name, extra = {}) => ({
-  name,
-  title: name,
-  version: "1.0.0",
-  owner: "owner",
-  avatar: null,
-  description: "English description",
-  descriptionZh: "中文描述",
-  stars: 1200,
-  downloads: 34000,
-  score: 99,
-  category: "tools",
-  label: "Tools",
-  labelZh: "工具",
-  opencode: "v2",
-  surfaces: ["server", "gui"],
-  health: "ok",
-  pushedAt: Date.now(),
-  keywords: "opencode-plugin market tools",
-  installed: false,
-  ...extra,
-})
+const entry = (name, extra = {}) => {
+  const item = {
+    name,
+    title: name,
+    version: "1.0.0",
+    owner: "owner",
+    avatar: null,
+    description: "English description",
+    descriptionZh: "中文描述",
+    stars: 1200,
+    downloads: 34000,
+    score: 99,
+    category: "tools",
+    label: "Tools",
+    labelZh: "工具",
+    opencode: "v2",
+    surfaces: ["server", "gui"],
+    health: "ok",
+    pushedAt: Date.now(),
+    keywords: "opencode-plugin market tools",
+    installed: false,
+    ...extra,
+  }
+  if (extra.tuiOnly === undefined) item.tuiOnly = !(item.surfaces.includes("server") || item.surfaces.includes("gui"))
+  return item
+}
 
 const rpcResults = {
   market: (input) => ({
@@ -417,6 +421,21 @@ check(toggleConfirm)
 check(slotTree)
 check(confirmTree)
 check(uninstallConfirm.render(view, { data: { name: "opencode-beta" } }))
+// Confirm dialogs must redraw when opened for a different package in the same locale.
+const installDialog = contributions.dialogs.find((d) => d.id === "confirm-install")
+const uninstallDialog = contributions.dialogs.find((d) => d.id === "confirm-uninstall")
+for (const dialog of [installDialog, uninstallDialog]) {
+  dialog.render(view, { data: { name: "pkg-a" } })
+  const versionA = memoVersions.get(dialog.id)
+  const tree = dialog.render(view, { data: { name: "pkg-b" } })
+  const versionB = memoVersions.get(dialog.id)
+  assert.notEqual(versionA, versionB, `${dialog.id} memo version includes the package name`)
+  assert.ok(JSON.stringify(tree).includes("pkg-b"), `${dialog.id} shows the current package`)
+}
+assert.ok(
+  JSON.stringify(installDialog.render(view, { data: { name: "pkg-a" } })).includes("opencode.jsonc / opencode.json"),
+  "install confirmation names both config files",
+)
 assert.equal(bad.size, 0, "unknown ui nodes: " + [...bad])
 fs.rmSync(work, { recursive: true, force: true })
 console.log("SMOKE OK")

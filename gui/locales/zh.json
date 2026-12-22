@@ -102,5 +102,6 @@
   "showToggleDesc": "在会话标题栏显示插件开关按钮。",
   "err.noJob": "安装任务已找不到（插件服务可能重载过）。请先查看「已安装」再重试。",
   "err.jobTimeout": "等待安装完成超时。请先查看「已安装」再重试。",
-  "err.configNoPlugins": "配置文件里找不到 plugins 数组。"
+  "err.configNoPlugins": "配置文件里找不到 plugins 数组。",
+  "err.notConverged": "配置已修改，但服务端没有在预期时间内确认生效。请重新加载后再试。"
 }

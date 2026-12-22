@@ -102,5 +102,6 @@
   "showToggleDesc": "Show the plugin switch in the session header.",
   "err.noJob": "The install job is no longer running (the plugin server may have reloaded). Check Installed before retrying.",
   "err.jobTimeout": "Timed out waiting for the install to finish. Check Installed before retrying.",
-  "err.configNoPlugins": "No plugins array was found in the config file."
+  "err.configNoPlugins": "No plugins array was found in the config file.",
+  "err.notConverged": "The config changed, but the server did not confirm it in time. Reload and try again."
 }

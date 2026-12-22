@@ -11,8 +11,7 @@
   "files": [
     "src",
     "gui",
-    "README.md",
-    "docs"
+    "README.md"
   ],
   "keywords": [
     "opencode-plugin",
