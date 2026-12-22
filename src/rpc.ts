@@ -77,8 +77,9 @@ const Installed = {
     current: nullable("string"),
     latest: nullable("string"),
     repo: nullable("string"),
+    pending: { type: "boolean" },
   },
-  required: ["name", "current", "latest", "repo"],
+  required: ["name", "current", "latest", "repo", "pending"],
   additionalProperties: false,
 } as const
 
@@ -131,8 +132,9 @@ export const Market = Rpc.define({
           only: { anyOf: [{ type: "array", items: { type: "string" } }, { type: "null" }] },
           offset: { type: "number" },
           limit: { type: "number" },
+          refresh: { type: "boolean" },
         },
-        required: ["query", "installed", "category", "health", "opencode", "days", "minStars", "sort", "dir", "hidden", "only", "offset", "limit"],
+        required: ["query", "installed", "category", "health", "opencode", "days", "minStars", "sort", "dir", "hidden", "only", "offset", "limit", "refresh"],
         additionalProperties: false,
       },
       output: {

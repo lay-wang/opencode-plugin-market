@@ -99,5 +99,8 @@
   "err.alreadyCurrent": "已经是最新版本。",
   "err.busy": "已有安装、卸载、更新或开关正在进行中，请稍等。",
   "err.self": "不能卸载插件市场自己。",
-  "showToggleDesc": "在会话标题栏显示插件开关按钮。"
+  "showToggleDesc": "在会话标题栏显示插件开关按钮。",
+  "err.noJob": "安装任务已找不到（插件服务可能重载过）。请先查看「已安装」再重试。",
+  "err.jobTimeout": "等待安装完成超时。请先查看「已安装」再重试。",
+  "err.configNoPlugins": "配置文件里找不到 plugins 数组。"
 }

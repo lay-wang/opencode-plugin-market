@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { addEntry, cacheSlot, disableIndex, errorText, localSpec, matches, newer, offLine, pluginsOf, removeEntry, samePackage, search, sortRows } from "../src/logic.ts"
+import { addEntry, cacheSlot, localSpec, matches, newer, pairDisabled, pluginsOf, removeEntry, samePackage, search, sortRows } from "../src/logic.ts"
 
 const cases = [
   ["newer: a patch ahead", newer("0.49.45", "0.49.42"), true],
@@ -8,9 +8,16 @@ const cases = [
   ["newer: behind", newer("1.0.0", "1.0.1"), false],
   ["newer: minor ahead", newer("0.2.1", "0.1.0"), true],
   ["newer: numeric not lexical", newer("5.10.0", "5.9.9"), true],
-  ["newer: pre-release is not ahead", newer("0.0.0-stage", "0.1.0"), false],
+  ["newer: pre-release is older than its release", newer("0.0.0-stage", "0.1.0"), false],
+  ["newer: release beats its pre-release", newer("1.0.0", "1.0.0-beta.1"), true],
+  ["newer: pre-release does not beat release", newer("1.0.0-beta.1", "1.0.0"), false],
+  ["newer: newer pre-release", newer("1.0.0-beta.2", "1.0.0-beta.1"), true],
+  ["newer: older pre-release", newer("1.0.0-beta.1", "1.0.0-beta.2"), false],
+  ["newer: alpha before beta", newer("1.0.0-beta.1", "1.0.0-alpha.9"), true],
+  ["newer: build metadata ignored", newer("1.0.0+build2", "1.0.0"), false],
   ["samePackage: identical", samePackage("opencode-tavily", "opencode-tavily"), true],
-  ["samePackage: prefix dropped, same scope", samePackage("@cortexkit/opencode-magic-context", "@cortexkit/magic-context"), true],
+  ["samePackage: prefix is a different package", samePackage("@cortexkit/opencode-magic-context", "@cortexkit/magic-context"), false],
+  ["samePackage: opencode- prefix collision is distinct", samePackage("foo", "opencode-foo"), false],
   ["samePackage: other scope", samePackage("@prevalentware/opencode-goal-plugin", "opencode-goal-plugin"), false],
   ["samePackage: other owner, same tail", samePackage("opencode-tavily", "@other/tavily"), false],
   ["localSpec: absolute dir", localSpec("/Users/x/plugin"), true],
@@ -74,13 +81,17 @@ console.log("sort and filter checks passed")
 
 // The pairing behind the switch list: a "-" line may spell the plugin as the runtime id, as the package, or with a
 // version, while the package line may not. Each of these has been seen in a real config.
-const off = disableIndex(["opencode-tavily", "-tavily"])
-assert.equal(offLine(off, "opencode-tavily"), "-tavily", "disable: id line pairs with the package")
-assert.equal(offLine(off, "tavily"), "-tavily", "disable: the id itself still pairs")
-const versioned = disableIndex(["@scope/thing", "-@scope/thing@1.2.3"])
-assert.equal(offLine(versioned, "@scope/thing"), "-@scope/thing@1.2.3", "disable: versioned line pairs")
-assert.equal(offLine(versioned, "thing"), "-@scope/thing@1.2.3", "disable: scoped id pairs")
-assert.equal(offLine(disableIndex(["opencode-seatbelt"]), "opencode-seatbelt"), undefined, "disable: none is not a match")
+const off = pairDisabled(["opencode-tavily", "-tavily"])
+assert.equal(off.get("-tavily"), "opencode-tavily", "disable: id line pairs with the package")
+const versioned = pairDisabled(["@scope/thing", "-@scope/thing@1.2.3"])
+assert.equal(versioned.get("-@scope/thing@1.2.3"), "@scope/thing", "disable: versioned line pairs")
+const scoped = pairDisabled(["@magpie-community/opencode-zcode-auth", "-@magpie-community/opencode-zcode-auth"])
+assert.equal(scoped.get("-@magpie-community/opencode-zcode-auth"), "@magpie-community/opencode-zcode-auth", "disable: scoped id keeps its scope")
+assert.equal(pairDisabled(["opencode-seatbelt"]).size, 0, "disable: none is not a match")
+assert.equal(pairDisabled(["foo", "-opencode-foo"]).size, 0, "disable: opencode- prefix is not a shorthand for foo")
+assert.equal(pairDisabled(["@a/opencode-foo", "@a/foo", "-foo"]).size, 0, "disable: ambiguous shorthand pairs nothing")
+const exact = pairDisabled(["foo", "opencode-foo", "-opencode-foo"])
+assert.equal(exact.get("-opencode-foo"), "opencode-foo", "disable: exact match wins over shorthand ambiguity")
 console.log("disable pairing checks passed")
 
 // Where a package's downloaded copies live, so uninstalling can remove them.
@@ -88,11 +99,17 @@ assert.deepEqual(cacheSlot("opencode-tavily"), { dir: "", prefix: "opencode-tavi
 assert.deepEqual(cacheSlot("@cortexkit/opencode-magic-context"), { dir: "@cortexkit", prefix: "opencode-magic-context@" }, "cache: scoped name")
 console.log("cache slot checks passed")
 
+// The GUI helper is plain CommonJS with no requires; load it in a function scope to test its pure helpers.
+const guiModule = { exports: {} }
+new Function("module", "exports", readFileSync(new URL("../gui/lib.js", import.meta.url), "utf8"))(guiModule, guiModule.exports)
+const { errorText, compact } = guiModule.exports
 // Errors arrive as keys, sometimes with detail from the tool that failed; raw CLI output must pass through.
 const t = (key) => (key === "err.busy" ? "busy" : key === "err.catalogFailed" ? "catalog failed:" : key)
 assert.equal(errorText("err.busy", t), "busy", "error: key is translated")
 assert.equal(errorText("err.catalogFailed HTTP 500", t), "catalog failed: HTTP 500", "error: detail survives")
 assert.equal(errorText("npm ERR! 404", t), "npm ERR! 404", "error: raw output is not translated")
+assert.equal(compact(460700), "460.7k", "compact: thousands")
+assert.equal(compact(1200000), "1.2m", "compact: millions")
 
 
 // OpenDock discovers plugins by this keyword and keeps only the first 8 keywords, so both rules are load-bearing.
@@ -128,6 +145,6 @@ assert.equal(
   "remove: last element takes its line and the dangling comma",
 )
 assert.equal(removeEntry(multi, "-absent"), multi, "remove: an absent entry changes nothing")
-assert.throws(() => addEntry(`{"theme": "dark"}`, "-x"), /plugins/, "add: no plugins array is an error, not a silent write")
+assert.throws(() => addEntry(`{"theme": "dark"}`, "-x"), /err\.configNoPlugins/, "add: no plugins array is an error, not a silent write")
 console.log("config: plugin switch edits round-trip")
 

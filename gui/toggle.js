@@ -14,11 +14,15 @@ function registerToggle(ctx, shared) {
     loading: false,
     busy: null,
     error: null,
+    loadError: null,
     confirm: null,
   }
 
   const showError = (error) => {
     state.error = errorText(messageOf(error), T)
+  }
+  const showLoadError = (error) => {
+    state.loadError = errorText(messageOf(error), T)
   }
   const setResult = (result) => {
     state.error = result.ok ? null : result.error ? errorText(result.error, T) : T("failed")
@@ -31,9 +35,9 @@ function registerToggle(ctx, shared) {
       const next = await rpc(Server, "toggles", {})
       state.plugins = next.plugins
       state.skills = next.skills
-      state.error = null
+      state.loadError = null
     } catch (error) {
-      showError(error)
+      showLoadError(error)
     } finally {
       state.loading = false
       changed.Fire()
@@ -42,12 +46,14 @@ function registerToggle(ctx, shared) {
 
   const openToggle = () => {
     state.error = null
+    state.loadError = null
     state.confirm = null
     Dialog.Open("toggle")
     void load()
   }
 
   const flip = async (id, enabled) => {
+    state.error = null
     state.busy = id
     changed.Fire()
     try {
@@ -63,6 +69,7 @@ function registerToggle(ctx, shared) {
   }
 
   const drop = async (plugin) => {
+    state.error = null
     state.busy = plugin.id
     changed.Fire()
     try {
@@ -188,8 +195,8 @@ function registerToggle(ctx, shared) {
 
   const body = () => {
     const children = []
-    if (state.error) {
-      children.push(ui.text(state.error, { key: "error", size: 13, color: "status-danger", wrap: true, w: "full" }))
+    if (state.error || state.loadError) {
+      children.push(ui.text(state.error || state.loadError, { key: "error", size: 13, color: "status-danger", wrap: true, w: "full" }))
     }
     if (state.confirm) {
       children.push(confirmView())

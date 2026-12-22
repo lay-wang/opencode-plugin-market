@@ -1,10 +1,10 @@
 import { Plugin } from "@opencode/plugin"
-import { Market } from "./rpc.js"
-import { addEntry, bareSpec, cacheSlot, core, desktop, disableIndex, localSpec, matches, offLine, pluginsOf, removeEntry, samePackage, search, sortRows } from "./logic.js"
-import type { Filters, SortDir, SortField } from "./logic.js"
+import { Market } from "./rpc.ts"
+import { addEntry, bareSpec, cacheSlot, core, desktop, localSpec, matches, newer, pairDisabled, pluginsOf, removeEntry, samePackage, search, sortRows } from "./logic.ts"
+import type { Filters, SortDir, SortField } from "./logic.ts"
 import fs from "node:fs/promises"
 import { spawn } from "node:child_process"
-import { homedir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 
 const SELF = "plugin-market"
@@ -78,6 +78,7 @@ type Filter = {
   only: string[] | null
   offset: number
   limit: number
+  refresh: boolean
 }
 
 /** Only for a category id the snapshot does not name, which happens when it adds one before its labels. */
@@ -200,14 +201,14 @@ async function npmInfo(name: string): Promise<{ version: string | null; repo: st
 // 2.6MB of JSON, parsed again by every dialog open; the plugin only needs the file read when the day turns.
 let memo: Catalog | undefined
 
-async function readCatalog(): Promise<Catalog> {
-  if (memo && Date.now() - memo.at < CACHE_MS) return memo
+async function readCatalog(refresh = false): Promise<Catalog> {
+  if (!refresh && memo && Date.now() - memo.at < CACHE_MS) return memo
   let cached: Catalog | undefined
   try {
     const value = JSON.parse(await fs.readFile(cachePath, "utf8"))
     if (value.v === CACHE_V && Array.isArray(value.items)) cached = value
   } catch {}
-  if (cached && Date.now() - cached.at < CACHE_MS) return (memo = cached)
+  if (!refresh && cached && Date.now() - cached.at < CACHE_MS) return (memo = cached)
   try {
     return (memo = await downloadCatalog())
   } catch (error) {
@@ -314,7 +315,7 @@ async function cliCandidates(): Promise<string[]> {
   return found
 }
 
-async function runCli(args: string[]): Promise<void> {
+async function runCli(args: string[], extraEnv: Record<string, string> = {}): Promise<void> {
   let failure = ""
   for (const bin of await cliCandidates()) {
     try {
@@ -324,8 +325,6 @@ async function runCli(args: string[]): Promise<void> {
     }
     const result = await new Promise<{ code: number; output: string }>((resolve) => {
       // The market compares versions on npmjs, so the CLI must install from the same registry. The user's own
-      // registry may be a mirror that lags or, as seen here, answers 500 for a scoped package.
-      // The market compares versions on npmjs, so the CLI must install from the same registry. The user's own
       // registry may be a mirror that lags or, as seen here, answers 500 for a scoped package. Both spellings, because
       // which one the bundled runtime reads is not documented.
       const child = spawn(bin, args, {
@@ -333,6 +332,7 @@ async function runCli(args: string[]): Promise<void> {
           ...process.env,
           npm_config_registry: "https://registry.npmjs.org",
           NPM_CONFIG_REGISTRY: "https://registry.npmjs.org",
+          ...extraEnv,
         },
       })
       let output = ""
@@ -415,7 +415,7 @@ export default Plugin.define({
     }
 
     const market = async (filter: Filter) => {
-      const { at, items, categories } = await readCatalog()
+      const { at, items, categories } = await readCatalog(filter.refresh)
       const installed = new Set((await specs()).filter((spec) => !spec.startsWith("-")).map(bareSpec))
       const isInstalled = (entry: Entry) => [...installed].some((spec) => samePackage(spec, entry.name))
       const query = filter.query.trim()
@@ -469,13 +469,17 @@ export default Plugin.define({
      * downloader: the files are put back exactly as they were and every edit goes through `patchConfig` instead.
      */
     const download = async (args: string[]): Promise<void> => {
-      const saved = await Promise.all(
-        (await configPaths()).map(async (path) => ({ path, src: await fs.readFile(path, "utf8") })),
-      )
+      // Run the CLI against a throwaway config copy: it still downloads into the shared package cache, but any
+      // file it writes (or creates) cannot touch the live configuration or race with edits made meanwhile.
+      const root = await fs.mkdtemp(join(tmpdir(), "opencode-market-"))
       try {
-        await runCli(args)
+        const xdg = join(root, "config")
+        const dir = join(xdg, "opencode")
+        await fs.mkdir(dir, { recursive: true })
+        for (const path of await configPaths()) await fs.copyFile(path, join(dir, path.split("/").at(-1)!))
+        await runCli(args, { XDG_CONFIG_HOME: xdg })
       } finally {
-        for (const { path, src } of saved) await fs.writeFile(path, src).catch(() => {})
+        await fs.rm(root, { recursive: true, force: true })
       }
     }
 
@@ -527,7 +531,7 @@ export default Plugin.define({
           .map(async ({ spec, name }) => {
             const current = (find(runtime, spec)?.source.version as string | undefined) ?? null
             const { version, repo } = await npmInfo(name)
-            return { name, current, latest: version, repo }
+            return { name, current, latest: version, repo, pending: Boolean(current && version && newer(version, current)) }
           }),
       )
       return { items }
@@ -597,7 +601,8 @@ export default Plugin.define({
       const raw = (await specs()).slice()
 
       const runtime = await list()
-      const off = disableIndex(raw)
+      // A disabled plugin has no runtime entry, so its "-id" line is the only link to it.
+      const offBySpec = new Map([...pairDisabled(raw)].map(([line, spec]) => [spec, line]))
       const describe = await describeFrom()
       const used = new Set<string>()
 
@@ -605,10 +610,9 @@ export default Plugin.define({
       for (const spec of raw) {
         if (spec.startsWith("-")) continue
         const match = find(runtime, spec)
-        // A disabled plugin has no runtime entry, so its "-id" line is the only link to it.
-        const offSpec = offLine(off, spec)
+        const offSpec = offBySpec.get(spec)
         if (offSpec) used.add(offSpec)
-        const id = match?.id ?? core(bareSpec(spec))
+        const id = match?.id ?? (offSpec ? bareSpec(offSpec.slice(1)) : core(bareSpec(spec)))
         if (id === SELF || id === "opencode-plugin-market") continue
         plugins.push({
           id,
@@ -625,7 +629,7 @@ export default Plugin.define({
       // A "-id" line whose package is no longer listed still belongs to someone: it is the only trace left of it.
       for (const spec of raw) {
         if (!spec.startsWith("-") || used.has(spec)) continue
-        const id = core(bareSpec(spec.slice(1)))
+        const id = bareSpec(spec.slice(1))
         if (id === SELF || id === "opencode-plugin-market") continue
         plugins.push({
           id,
@@ -710,7 +714,7 @@ export default Plugin.define({
             for (const line of pluginsOf(await fs.readFile(path, "utf8")).map(String)) {
               if (!line.startsWith("-")) continue
               const inner = line.slice(1)
-              if (bareSpec(inner) !== input.id && core(bareSpec(inner)) !== input.id) continue
+              if (inner !== input.id && bareSpec(inner) !== input.id) continue
               await patchConfig(path, (src) => removeEntry(src, line), (before) => before.filter((e) => e !== line))
             }
           }
@@ -741,7 +745,7 @@ export default Plugin.define({
 
     // A cold npm install runs for minutes, longer than the page waits on one call. Those two operations start a job
     // and return at once; the page polls `job` until it settles.
-    type Job = { state: "running" | "done"; ok: boolean; error: string | null }
+    type Job = { state: "running" | "done" | "missing"; ok: boolean; error: string | null }
     const jobs = new Map<string, Job>()
     const startJob = (run: (input: { name: string }) => Promise<{ ok: boolean; error: string | null }>) =>
       async (input: { name: string }) => {
@@ -756,7 +760,7 @@ export default Plugin.define({
           })
         return { ok: true, error: null }
       }
-    const job = async (input: { name: string }): Promise<Job> => jobs.get(input.name) ?? { state: "done", ok: true, error: null }
+    const job = async (input: { name: string }): Promise<Job> => jobs.get(input.name) ?? { state: "missing", ok: false, error: "err.noJob" }
 
     await ctx.rpc.register(Market, {
       market,

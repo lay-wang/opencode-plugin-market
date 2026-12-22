@@ -1,8 +1,5 @@
 import Fuse from "fuse.js"
 
-/** Scope of an npm name: "@scope/name" -> "@scope", "name" -> "". */
-export const scopeOf = (name: string) => (name.startsWith("@") ? name.split("/")[0] : "")
-
 /** Name with the scope and an `opencode-` prefix removed. */
 export const core = (name: string) => name.replace(/^@[^/]+\//, "").replace(/^opencode-/, "")
 
@@ -10,20 +7,32 @@ export const core = (name: string) => name.replace(/^@[^/]+\//, "").replace(/^op
 export const bareSpec = (spec: string) => spec.replace(/@[^@/]*$/, "")
 
 /**
- * A `-id` line may spell the plugin as the id the runtime gave it (`-tavily`), as the package (`-opencode-tavily`),
- * or with a version (`-@scope/thing@1.2.3`), while the package line may use any of those too. One index, every
- * spelling, so the two can be paired without guessing which one the writer chose.
+ * Pairs `-id` lines with the package they disable. Exact names are tried first (with versions dropped, so
+ * `-@scope/thing@1.2.3` pairs with `@scope/thing`); only then the runtime shorthand (`-tavily` for
+ * `opencode-tavily`), and only when exactly one unpaired package has that core name.
  */
-export function disableIndex(specs: readonly string[]): Map<string, string> {
-  const index = new Map<string, string>()
+export function pairDisabled(specs: readonly string[]): Map<string, string> {
+  const active = specs.filter((spec) => !spec.startsWith("-"))
+  const pairs = new Map<string, string>()
+  const taken = new Set<string>()
   for (const line of specs) {
     if (!line.startsWith("-")) continue
-    const inner = line.slice(1)
-    index.set(inner, line)
-    index.set(bareSpec(inner), line)
-    index.set(core(bareSpec(inner)), line)
+    const inner = bareSpec(line.slice(1))
+    const match = active.find((spec) => !taken.has(spec) && bareSpec(spec) === inner)
+    if (!match) continue
+    pairs.set(line, match)
+    taken.add(match)
   }
-  return index
+  for (const line of specs) {
+    if (!line.startsWith("-") || pairs.has(line)) continue
+    const inner = bareSpec(line.slice(1))
+    if (!inner) continue
+    const candidates = active.filter((spec) => !taken.has(spec) && core(bareSpec(spec)) === inner)
+    if (candidates.length !== 1) continue
+    pairs.set(line, candidates[0])
+    taken.add(candidates[0])
+  }
+  return pairs
 }
 
 /**
@@ -40,34 +49,49 @@ export function cacheSlot(name: string): { dir: string; prefix: string } {
 export const offLine = (index: Map<string, string>, spec: string) =>
   index.get(spec) ?? index.get(bareSpec(spec)) ?? index.get(core(bareSpec(spec)))
 
-/**
- * Server errors are `err.*` keys, sometimes followed by detail from the tool that failed (`err.catalogFailed HTTP 500`).
- * Anything else is raw output from the CLI and is shown as it came.
- */
-export const errorText = (text: string, t: (key: string) => string) => {
-  if (!text.startsWith("err.")) return text
-  const [key, ...rest] = text.split(" ")
-  return [t(key), ...rest].join(" ")
-}
-
-/**
- * Two names for the same package: identical, or the same scope with the same name once the `opencode-` prefix is
- * dropped. A different scope is a different package, never a match.
- */
-export const samePackage = (a: string, b: string) => a === b || (scopeOf(a) === scopeOf(b) && core(a) === core(b))
+/** Package names identify plugins exactly; `opencode-foo` and `foo` are different packages. */
+export const samePackage = (a: string, b: string) => a === b
 
 /** A spec that does not come from the npm registry: a directory, a tarball, or a git URL. */
 export const localSpec = (spec: string) => /^(\.|\/|~|file:|git\+|git:|github:|https?:)/.test(spec)
 
-const parts = (version: string) => version.split(/[.+-]/).map((part) => (/^\d+$/.test(part) ? Number(part) : 0))
+type ParsedVersion = { main: number[]; pre: Array<number | string> }
 
-/** True when `latest` is a version ahead of `current`. Unparsable parts count as 0, so a pre-release is not newer. */
+const parseVersion = (version: string): ParsedVersion => {
+  const [corePart] = version.split("+")
+  const dash = corePart.indexOf("-")
+  const mainText = dash < 0 ? corePart : corePart.slice(0, dash)
+  const preText = dash < 0 ? "" : corePart.slice(dash + 1)
+  return {
+    main: mainText.split(".").map((part) => (/^\d+$/.test(part) ? Number(part) : 0)),
+    pre: preText
+      ? preText
+          .split(".")
+          .filter(Boolean)
+          .map((part) => (/^\d+$/.test(part) ? Number(part) : part.toLowerCase()))
+      : [],
+  }
+}
+
+/** True when `latest` is a version ahead of `current`. Build metadata is ignored; a pre-release is behind its release. */
 export const newer = (latest: string, current: string) => {
-  const a = parts(latest)
-  const b = parts(current)
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const delta = (a[i] ?? 0) - (b[i] ?? 0)
+  const a = parseVersion(latest)
+  const b = parseVersion(current)
+  for (let i = 0; i < Math.max(a.main.length, b.main.length); i++) {
+    const delta = (a.main[i] ?? 0) - (b.main[i] ?? 0)
     if (delta !== 0) return delta > 0
+  }
+  if (!a.pre.length || !b.pre.length) return !a.pre.length && b.pre.length > 0
+  for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
+    const left = a.pre[i]
+    const right = b.pre[i]
+    if (left === undefined) return false
+    if (right === undefined) return true
+    if (left === right) continue
+    if (typeof left === "number" && typeof right === "number") return left > right
+    if (typeof left === "number") return false
+    if (typeof right === "number") return true
+    return left > right
   }
   return false
 }
@@ -157,7 +181,7 @@ const lineIndent = (src: string, at: number) => src.slice(src.lastIndexOf("\n", 
 
 export function addEntry(src: string, entry: string): string {
   const span = arraySpan(src)
-  if (!span) throw new Error("配置文件里找不到 plugins 数组")
+  if (!span) throw new Error("err.configNoPlugins")
   const literal = JSON.stringify(entry)
   const body = src.slice(span.open + 1, span.close)
   const head = src.slice(0, span.close).replace(/\s+$/, "")
@@ -170,7 +194,7 @@ export function addEntry(src: string, entry: string): string {
 
 export function removeEntry(src: string, entry: string): string {
   const span = arraySpan(src)
-  if (!span) throw new Error("配置文件里找不到 plugins 数组")
+  if (!span) throw new Error("err.configNoPlugins")
   const literal = JSON.stringify(entry)
   const at = src.indexOf(literal, span.open)
   if (at < 0 || at > span.close) return src

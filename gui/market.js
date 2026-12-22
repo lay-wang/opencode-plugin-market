@@ -1,9 +1,10 @@
 "use strict"
 
 const ui = require("@opencode/ui")
-const { rpc, samePackage, newer, compact, errorText, messageOf } = require("./lib")
+const { rpc, compact, errorText, messageOf } = require("./lib")
 
 const PAGE = 50
+const JOB_WAIT_MS = 11 * 60 * 1000
 
 /** The settings page: discover, install, update and remove catalog plugins. */
 function registerMarket(ctx, shared) {
@@ -29,6 +30,7 @@ function registerMarket(ctx, shared) {
     more: false,
     busy: null,
     error: null,
+    loadError: null,
     updates: [],
     updating: null,
     started: false,
@@ -42,8 +44,8 @@ function registerMarket(ctx, shared) {
       hidden: value && Array.isArray(value.hidden) ? value.hidden : [],
     }
   }
-  const isFavorite = (name) => lists().favorites.some((item) => samePackage(item, name))
-  const isHidden = (name) => lists().hidden.some((item) => samePackage(item, name))
+  const isFavorite = (name) => lists().favorites.includes(name)
+  const isHidden = (name) => lists().hidden.includes(name)
 
   const writeLists = (next) => {
     listsStore.Set(next)
@@ -54,7 +56,7 @@ function registerMarket(ctx, shared) {
     writeLists({
       ...current,
       favorites: isFavorite(name)
-        ? current.favorites.filter((item) => !samePackage(item, name))
+        ? current.favorites.filter((item) => item !== name)
         : [...current.favorites, name],
     })
     void load()
@@ -64,18 +66,18 @@ function registerMarket(ctx, shared) {
     writeLists({
       ...current,
       hidden: isHidden(name)
-        ? current.hidden.filter((item) => !samePackage(item, name))
+        ? current.hidden.filter((item) => item !== name)
         : [...current.hidden, name],
     })
     void load()
   }
 
-  const updateFor = (name) => state.updates.find((item) => samePackage(item.name, name))
+  const updateFor = (name) => state.updates.find((item) => item.name === name)
   const pendingFor = (name) => {
     const item = updateFor(name)
-    return item && item.current && item.latest && newer(item.latest, item.current) ? item : undefined
+    return item && item.pending ? item : undefined
   }
-  const pending = () => state.updates.filter((item) => item.latest && item.current && newer(item.latest, item.current))
+  const pending = () => state.updates.filter((item) => item.pending)
 
   const filters = () => ({
     category: state.category,
@@ -89,11 +91,14 @@ function registerMarket(ctx, shared) {
   const showError = (error) => {
     state.error = errorText(messageOf(error), T)
   }
+  const showLoadError = (error) => {
+    state.loadError = errorText(messageOf(error), T)
+  }
   const setResult = (result) => {
     state.error = result.ok ? null : result.error ? errorText(result.error, T) : T("failed")
   }
 
-  const load = async (append = false) => {
+  const load = async (append = false, refresh = false) => {
     const mine = ++loadSeq
     if (append) state.more = true
     else state.loading = true
@@ -110,6 +115,7 @@ function registerMarket(ctx, shared) {
         only: state.tab === "favorites" ? current.favorites : state.tab === "hidden" ? current.hidden : null,
         offset: append ? state.rows.length : 0,
         limit: PAGE,
+        refresh,
       })
       if (mine !== loadSeq) return
       state.rows = append ? [...state.rows, ...next.items] : next.items
@@ -117,9 +123,9 @@ function registerMarket(ctx, shared) {
       state.counts = next.counts
       state.total = next.total
       state.at = next.at
-      state.error = null
+      state.loadError = null
     } catch (error) {
-      if (mine === loadSeq) showError(error)
+      if (mine === loadSeq) showLoadError(error)
     } finally {
       if (mine === loadSeq) {
         state.loading = false
@@ -135,21 +141,25 @@ function registerMarket(ctx, shared) {
       state.updates = next.items
       changed.Fire()
     } catch (error) {
-      state.error = T("checkFailed") + messageOf(error)
+      state.error = T("checkFailed") + errorText(messageOf(error), T)
       changed.Fire()
     }
   }
 
   // install and update run as server-side jobs because a cold npm download outlives one call; poll until it settles.
   const waitJob = async (name) => {
+    const deadline = Date.now() + JOB_WAIT_MS
     for (;;) {
       const job = await rpc(Server, "job", { name })
       if (job.state === "done") return { ok: job.ok, error: job.error }
+      if (job.state === "missing") return { ok: false, error: job.error || "err.noJob" }
+      if (Date.now() >= deadline) return { ok: false, error: "err.jobTimeout" }
       await new Promise((resolve) => setTimeout(resolve, 1500))
     }
   }
 
   const updateOne = async (name) => {
+    state.error = null
     state.updating = name
     changed.Fire()
     try {
@@ -176,6 +186,7 @@ function registerMarket(ctx, shared) {
   }
 
   const run = async (entry, install) => {
+    state.error = null
     state.busy = entry.name
     changed.Fire()
     try {
@@ -195,10 +206,8 @@ function registerMarket(ctx, shared) {
   }
 
   const pick = (entry) => {
-    if (entry.installed) return void run(entry, false)
-    // Installing runs someone else's npm code as this server, with the CLI that owns it. Say exactly what will run
-    // and where it lands, every time: the same click on a different row installs a different package.
-    Dialog.Open("confirm-install", entry)
+    // Every config change asks first: uninstalling also deletes downloaded copies.
+    Dialog.Open(entry.installed ? "confirm-uninstall" : "confirm-install", entry)
   }
 
   const clearFilters = () => {
@@ -252,6 +261,35 @@ function registerMarket(ctx, shared) {
                 onPress: () => {
                   Dialog.Close()
                   void run(entry, true)
+                },
+              }),
+            ]),
+          ]),
+      )
+    },
+  })
+
+  ctx.AddDialog({
+    id: "confirm-uninstall",
+    render: (view, props) => {
+      const entry = (props && props.data) || { name: "" }
+      const locale = I18n.Locale().id
+      return view.Memo(
+        "confirm-uninstall",
+        `${locale}`,
+        () =>
+          ui.frame({ key: "confirm-uninstall", w: 460, pad: 16, gap: 12 }, [
+            ui.dialogHeader({ title: T("removeTitle") }),
+            ui.text(entry.name, { size: 12, color: "text-weak", mono: true, wrap: true }),
+            ui.text(T("removeBody"), { size: 13, lineHeight: 20, color: "text-base", wrap: true }),
+            ui.row({ w: "full", gap: 8, justify: "end" }, [
+              ui.button({ text: T("cancel"), variant: "neutral", onPress: () => Dialog.Close() }),
+              ui.button({
+                text: T("removeOk"),
+                variant: "danger",
+                onPress: () => {
+                  Dialog.Close()
+                  void run(entry, false)
                 },
               }),
             ]),
@@ -488,12 +526,13 @@ function registerMarket(ctx, shared) {
           size: "small",
           variant: "neutral",
           onPress: () => {
-            void load()
+            state.error = null
+            void load(false, true)
             void refreshUpdates()
           },
         }),
       ]),
-      state.error ? ui.text(state.error, { key: "error", size: 13, color: "status-danger", wrap: true, w: "full" }) : null,
+      state.error || state.loadError ? ui.text(state.error || state.loadError, { key: "error", size: 13, color: "status-danger", wrap: true, w: "full" }) : null,
       ui.tabs({
         key: "tabs",
         w: "full",

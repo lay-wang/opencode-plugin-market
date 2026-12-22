@@ -1,0 +1,391 @@
+import { createRequire } from "node:module"
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+
+// The GUI files are CommonJS; load them from a temp folder outside the package so Node does not read them as ESM.
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-market-gui-"))
+const root = path.join(work, "gui")
+fs.cpSync(fileURLToPath(new URL("../gui", import.meta.url)), root, { recursive: true })
+const require = createRequire(import.meta.url)
+const Module = require("node:module")
+
+// --- stub host modules ---
+const ui = new Proxy(
+  {
+    hex: (c) => c,
+  },
+  {
+    get(target, prop) {
+      if (prop in target) return target[prop]
+      if (prop === "text") return (text, props = {}) => ({ type: "text", text, props, children: [] })
+      return (props = {}, children = []) => ({ type: String(prop), props, children })
+    },
+  },
+)
+const pluginStub = {
+  defineWindow(setup) {
+    return { half: "window", setup }
+  },
+}
+const load = Module._load
+Module._load = function (request, parent, isMain) {
+  if (request === "@opencode/plugin") return pluginStub
+  if (request === "@opencode/ui") return ui
+  return load.call(this, request, parent, isMain)
+}
+
+const catalogs = {
+  en: JSON.parse(fs.readFileSync(path.join(root, "locales/en.json"), "utf8")),
+  zh: JSON.parse(fs.readFileSync(path.join(root, "locales/zh.json"), "utf8")),
+}
+let locale = "zh"
+let rpcCalls = []
+let openedDialogs = []
+let lastExternal = ""
+let settingsButton = false
+
+const signal = () => {
+  const listeners = []
+  let version = 0
+  return {
+    Connect: (fn) => (listeners.push(fn), { Connected: true, Disconnect() {} }),
+    Once: (fn) => (listeners.push(fn), { Connected: true, Disconnect() {} }),
+    Wait: () => Promise.resolve(),
+    Fire: (...args) => {
+      version++
+      for (const fn of listeners) fn(...args)
+    },
+    Version: () => version,
+  }
+}
+
+const entry = (name, extra = {}) => ({
+  name,
+  title: name,
+  version: "1.0.0",
+  owner: "owner",
+  avatar: null,
+  description: "English description",
+  descriptionZh: "中文描述",
+  stars: 1200,
+  downloads: 34000,
+  score: 99,
+  category: "tools",
+  label: "Tools",
+  labelZh: "工具",
+  opencode: "v2",
+  surfaces: ["server", "gui"],
+  health: "ok",
+  pushedAt: Date.now(),
+  keywords: "opencode-plugin market tools",
+  installed: false,
+  ...extra,
+})
+
+const rpcResults = {
+  market: (input) => ({
+    at: Date.now(),
+    total: 2,
+    items: [entry("opencode-alpha"), entry("opencode-beta", { installed: true, opencode: "v1", surfaces: ["tui"], health: "danger" })],
+    categories: [{ id: "tools", label: "Tools", labelZh: "工具", count: 2 }],
+    counts: {
+      health: { ok: 1, warn: 0, danger: 1 },
+      opencode: { v2: 1, v1: 1, none: 0 },
+      host: { tui: 1 },
+      days: { d1: 1, d7: 1, d30: 1, d90: 1, d365: 1 },
+      stars: { s10: 1, s100: 1, s1000: 1 },
+    },
+    echo: input,
+  }),
+  updates: () => ({ items: [{ name: "opencode-beta", current: "1.0.0", latest: "1.1.0", repo: "https://github.com/x/y", pending: true }] }),
+  toggles: () => ({
+    plugins: [
+      { id: "opencode-beta", spec: "opencode-beta", label: "Beta", version: "1.0.0", description: "desc", enabled: true, status: "active", error: null, toggleable: true },
+      { id: "/local/thing", spec: "/local/thing", label: "Local", version: null, description: "", enabled: false, status: "off", error: null, toggleable: true },
+    ],
+    skills: [{ id: "demo-skill", name: "Demo skill", description: "does things", source: "file" }],
+  }),
+  install: () => ({ ok: true, error: null }),
+  uninstall: () => ({ ok: true, error: null }),
+  update: () => ({ ok: true, error: null }),
+  job: () => ({ state: "done", ok: true, error: null }),
+  setEnabled: () => ({ ok: true, error: null }),
+  removeSpec: () => ({ ok: true, error: null }),
+}
+
+const editor = {
+  text: "",
+  _changed: signal(),
+  _submitted: signal(),
+  Text() {
+    return this.text
+  },
+  SetText(v) {
+    this.text = v
+  },
+  Changed: null,
+  Submitted: null,
+  on() {},
+}
+editor.Changed = editor._changed
+editor.Submitted = editor._submitted
+
+const makeStore = (initial) => ({
+  value: initial,
+  version: 0,
+  changed: signal(),
+  Get() {
+    return this.value
+  },
+  Set(v) {
+    this.value = v
+    this.version++
+    this.changed.Fire(v)
+  },
+  Version() {
+    return this.version
+  },
+  Changed: null,
+})
+const initialStores = { header: true, lists: { favorites: [], hidden: [] } }
+
+const services = {
+  I18n: {
+    T(key, args) {
+      let s = catalogs[locale][key]
+      if (s === undefined) s = catalogs.en[key] ?? key
+      if (args) for (const [k, v] of Object.entries(args)) s = s.replaceAll(`{{${k}}}`, String(v))
+      return s
+    },
+    Locale: () => ({ id: locale, tag: locale === "zh" ? "zh-CN" : "en-US", name: locale, direction: "ltr" }),
+    Date: (ms, style) => `DATE(${style})`,
+    Changed: signal(),
+  },
+  Server: {
+    async RpcAsync(rpcId, method, input) {
+      rpcCalls.push({ rpcId, method, input })
+      assert.equal(rpcId, "plugin-market")
+      const fn = rpcResults[method]
+      if (!fn) return { ok: false, status: 404, error: "no method " + method }
+      return { ok: true, status: 200, json: { output: fn(input) } }
+    },
+  },
+  Dialog: {
+    Open(id, data) {
+      openedDialogs.push({ id, data })
+    },
+    Close() {},
+    IsOpen: () => false,
+  },
+  Store: {
+    Value(name, def) {
+      const s = makeStore(initialStores[name] ?? def)
+      s.Changed = s.changed
+      return s
+    },
+  },
+  System: {
+    OpenExternal(url) {
+      lastExternal = url
+    },
+  },
+  Layout: {
+    Narrow: () => false,
+    OpenSettings(id) {
+      settingsButton = id
+    },
+  },
+  Composer: {
+    InsertText(t) {
+      lastExternal = "insert:" + t
+    },
+    Focus() {},
+  },
+}
+
+const contributions = { pages: [], commands: [], dialogs: [], slots: [] }
+const ctx = {
+  id: "plugin-market",
+  half: "window",
+  contract: "1.22",
+  options: {},
+  CreateSignal: () => signal(),
+  CreateEditor: () => editor,
+  GetService: (name) => services[name],
+  AddSettingsPage: (spec) => contributions.pages.push(spec),
+  AddCommand: (spec) => contributions.commands.push(spec),
+  AddDialog: (spec) => contributions.dialogs.push(spec),
+  AddSlot: (spec) => contributions.slots.push(spec),
+  Disposing: signal(),
+}
+
+const init = require(path.join(root, "init.js"))
+assert.equal(init.half, "window")
+init.setup(ctx)
+console.log("registered:", Object.fromEntries(Object.entries(contributions).map(([k, v]) => [k, v.map((x) => x.id)])))
+
+const view = {
+  Memo: (key, version, build) => build(),
+  Handler: (fn) => fn,
+}
+
+const walk = (node, fn) => {
+  if (!node || typeof node !== "object") return
+  fn(node)
+  const children = node.children
+  if (Array.isArray(children)) for (const c of children) walk(c, fn)
+  else if (children && Array.isArray(children.flat)) for (const c of children.flat(3)) walk(c, fn)
+}
+const find = (tree, predicate) => {
+  let hit
+  walk(tree, (n) => {
+    if (!hit && predicate(n)) hit = n
+  })
+  return hit
+}
+
+// 1) Page renders, kicks the first load, shows loading then rows.
+const page = contributions.pages[0]
+const tree1 = page.render(view, {})
+assert.equal(tree1.type, "col")
+await new Promise((r) => setTimeout(r, 20))
+assert.equal(rpcCalls.filter((c) => c.method === "market").length, 1)
+assert.equal(rpcCalls.filter((c) => c.method === "updates").length, 1)
+const tree2 = page.render(view, {})
+const allNodes = []
+const collect = (n) => { if (Array.isArray(n)) { for (const c of n) collect(c); return } if (!n || typeof n !== "object") return; allNodes.push(n); if (n.children) collect(n.children) }
+collect(tree2)
+const cards = allNodes.filter((n) => String(n.props?.key || "").startsWith("card-") && n.props.key !== "card-title")
+assert.equal(cards.length, 2, "cards=" + cards.map(c=>c.props?.key))
+assert.ok(find(tree2, (n) => n.type === "button" && n.props?.key === "install"))
+assert.ok(JSON.stringify(tree2).includes("工具"))
+assert.ok(JSON.stringify(tree2).includes("中文描述"))
+console.log("page render ok: 2 cards, localized category and description")
+
+// 1b) Refresh passes refresh: true so the server bypasses its 12h catalog cache.
+const refreshBtn = find(tree2, (n) => n.type === "iconButton" && n.props?.key === "refresh")
+assert.ok(refreshBtn)
+refreshBtn.props.onPress()
+await new Promise((r) => setTimeout(r, 20))
+assert.equal(rpcCalls.filter((c) => c.method === "market").at(-1).input.refresh, true, "refresh bypasses the cache")
+assert.equal(rpcCalls.filter((c) => c.method === "market").at(-1).input.sort, "score", "filters stay on the page during refresh")
+
+// 1c) A missing job is a failure, not a silent success, and the failure text survives the following reload.
+rpcResults.job = () => ({ state: "missing", ok: false, error: "err.noJob" })
+const alphaInstall = find(cards.find((c) => c.props.key === "card-opencode-alpha"), (n) => n.type === "button" && n.props?.key === "install")
+alphaInstall.props.onPress()
+const alphaConfirm = contributions.dialogs.find((d) => d.id === "confirm-install")
+const alphaOk = find(alphaConfirm.render(view, { data: openedDialogs.at(-1).data }), (n) => n.type === "button" && n.props?.variant === "contrast")
+alphaOk.props.onPress()
+await new Promise((r) => setTimeout(r, 20))
+assert.equal(rpcCalls.filter((c) => c.method === "job").at(-1).input.name, "opencode-alpha")
+assert.ok(JSON.stringify(page.render(view, {})).includes(catalogs.zh["err.noJob"]), "install failure stays visible after a successful reload")
+rpcResults.job = () => ({ state: "done", ok: true, error: null })
+
+// 1d) An installed card asks before uninstalling, and a failed uninstall stays visible after the reload.
+const betaCard = cards.find((c) => c.props.key === "card-opencode-beta")
+const betaUninstall = find(betaCard, (n) => n.type === "button" && n.props?.key === "install")
+assert.ok(betaUninstall)
+const uninstallCallsBefore = rpcCalls.filter((c) => c.method === "uninstall").length
+betaUninstall.props.onPress()
+assert.equal(openedDialogs.at(-1).id, "confirm-uninstall", "market uninstall asks for confirmation")
+assert.equal(rpcCalls.filter((c) => c.method === "uninstall").length, uninstallCallsBefore, "no uninstall before confirmation")
+const uninstallConfirm = contributions.dialogs.find((d) => d.id === "confirm-uninstall")
+const uninstallOk = find(uninstallConfirm.render(view, { data: openedDialogs.at(-1).data }), (n) => n.type === "button" && n.props?.variant === "danger")
+assert.ok(uninstallOk)
+rpcResults.uninstall = () => ({ ok: false, error: "err.notConfigured" })
+uninstallOk.props.onPress()
+await new Promise((r) => setTimeout(r, 20))
+assert.ok(rpcCalls.some((c) => c.method === "uninstall" && c.input.name === "opencode-beta"))
+assert.ok(JSON.stringify(page.render(view, {})).includes(catalogs.zh["err.notConfigured"]), "uninstall failure stays visible after a successful reload")
+
+// 2) Install click opens confirm dialog; confirming starts install + job.
+const alphaCard = cards.find((c) => c.props.key === "card-opencode-alpha")
+const installBtn = find(alphaCard, (n) => n.type === "button" && n.props?.key === "install")
+assert.ok(installBtn)
+installBtn.props.onPress()
+assert.equal(openedDialogs.at(-1).id, "confirm-install")
+const confirm = contributions.dialogs.find((d) => d.id === "confirm-install")
+const confirmTree = confirm.render(view, { data: openedDialogs.at(-1).data })
+const okBtn = find(confirmTree, (n) => n.type === "button" && n.props?.variant === "contrast")
+assert.ok(okBtn)
+okBtn.props.onPress()
+await new Promise((r) => setTimeout(r, 20))
+assert.ok(rpcCalls.some((c) => c.method === "install" && c.input.name === "opencode-alpha"))
+assert.ok(rpcCalls.some((c) => c.method === "job" && c.input.name === "opencode-alpha"))
+console.log("install confirm + job flow ok")
+
+// 3) Filters dialog renders and option click loads.
+const filters = contributions.dialogs.find((d) => d.id === "filters")
+const filtersTree = filters.render(view, {})
+assert.ok(find(filtersTree, (n) => n.type === "button" && n.props?.key === "sort-downloads"))
+const before = rpcCalls.length
+find(filtersTree, (n) => n.type === "button" && n.props?.key === "sort-downloads").props.onPress()
+await new Promise((r) => setTimeout(r, 20))
+const lastMarket = rpcCalls.filter((c) => c.method === "market").at(-1)
+assert.equal(lastMarket.input.sort, "downloads")
+console.log("filters dialog ok")
+
+// 4) Toggle dialog renders and interactions work.
+const toggle = contributions.dialogs.find((d) => d.id === "toggle")
+const slide = contributions.slots[0]
+const slotTree = slide.render(view, { sessionId: "s1" })
+assert.ok(slotTree)
+const headerBtn = find(slotTree, (n) => n.props?.key === "header-toggle")
+headerBtn.props.onPress()
+const toggleTree = toggle.render(view, {})
+await new Promise((r) => setTimeout(r, 20))
+const toggleTree2 = toggle.render(view, {})
+assert.ok(find(toggleTree2, (n) => n.props?.key === "plugin-opencode-beta"))
+// flip switch
+const sw = find(toggleTree2, (n) => n.type === "switch" && n.props?.key === "switch-opencode-beta")
+sw.props.onChange({ checked: false })
+await new Promise((r) => setTimeout(r, 20))
+assert.ok(rpcCalls.some((c) => c.method === "setEnabled" && c.input.id === "opencode-beta" && c.input.enabled === false))
+// remove button -> inline confirm -> confirm uninstall
+const trash = find(toggleTree2, (n) => n.type === "iconButton" && n.props?.key === "remove-opencode-beta")
+trash.props.onPress()
+const toggleConfirm = toggle.render(view, {})
+assert.ok(JSON.stringify(toggleConfirm).includes("removeBody") === false)
+const uninstallBtn = find(toggleConfirm, (n) => n.type === "button" && n.props?.variant === "danger")
+assert.ok(uninstallBtn)
+uninstallBtn.props.onPress()
+await new Promise((r) => setTimeout(r, 20))
+assert.ok(rpcCalls.some((c) => c.method === "removeSpec" && c.input.id === "opencode-beta"))
+// failing switch keeps its message after reload
+rpcResults.setEnabled = () => ({ ok: false, error: "err.busy" })
+sw.props.onChange({ checked: true })
+await new Promise((r) => setTimeout(r, 20))
+assert.ok(JSON.stringify(toggle.render(view, {})).includes(catalogs.zh["err.busy"]), "toggle failure stays visible after reload")
+rpcResults.setEnabled = () => ({ ok: true, error: null })
+// skill row description is one-line ellipsis, with noWrap so Rune does not reserve blank wrapped height
+const skillNode = find(toggle.render(view, {}), (n) => n.props?.key === "skill-demo-skill")
+assert.ok(skillNode)
+const skillDesc = find(skillNode, (n) => n.type === "text" && n.props?.noWrap === true && n.props?.truncate === true)
+assert.ok(skillDesc, "skill description uses noWrap with truncate")
+console.log("toggle dialog ok")
+
+// 5) Header hidden -> slot renders null.
+const headerStore = services.Store.Value("header", true)
+// 6) commands run
+for (const cmd of contributions.commands) console.log("command", cmd.id, cmd.title, "bind", cmd.bind)
+// 7) UI nodes only have allowed node types
+const allowed = new Set(["col", "row", "box", "frame", "text", "button", "iconButton", "switch", "field", "tabs", "badge", "spacer", "divider", "loader", "keybind", "dialogHeader", "icon", "image", "tooltip", "progressBar", "slider", "pill", "select", "segmented"])
+const bad = new Set()
+const check = (tree) =>
+  walk(tree, (n) => {
+    if (n.type && !allowed.has(n.type)) bad.add(n.type)
+  })
+check(tree2)
+check(filtersTree)
+check(toggleTree2)
+check(toggleConfirm)
+check(slotTree)
+check(confirmTree)
+check(uninstallConfirm.render(view, { data: { name: "opencode-beta" } }))
+assert.equal(bad.size, 0, "unknown ui nodes: " + [...bad])
+fs.rmSync(work, { recursive: true, force: true })
+console.log("SMOKE OK")

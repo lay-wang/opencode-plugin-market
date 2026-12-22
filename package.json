@@ -31,10 +31,10 @@
   "homepage": "https://github.com/lay-wang/opencode-plugin-market",
   "license": "MIT",
   "scripts": {
-    "test": "node test/logic.test.mjs"
+    "test": "node test/logic.test.mjs && node test/rpc.test.mjs && node test/gui.test.mjs"
   },
   "dependencies": {
-    "@opencode/plugin": "^2.2.1",
+    "@opencode/plugin": "^2.6.6",
     "fuse.js": "^7.5.0"
   },
   "bugs": {
