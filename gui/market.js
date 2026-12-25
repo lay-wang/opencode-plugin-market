@@ -18,6 +18,15 @@ function registerMarket(ctx, shared) {
   const T = (key, args) => I18n.T(key, args)
   const editor = ctx.CreateEditor("")
   const Images = ctx.GetService("Images")
+  const Windows = (() => {
+    try {
+      return ctx.GetService("Windows")
+    } catch {
+      return null
+    }
+  })()
+  const PREVIEW_CONCURRENCY = 4
+  const PREVIEW_TICK_MS = 120
 
   const state = {
     tab: "discover",
@@ -49,6 +58,10 @@ function registerMarket(ctx, shared) {
   let previewSeq = 0
   let previewIds = new Map()
   let previewShots = new Map()
+  let previewFailed = new Set()
+  let previewQueue = []
+  let previewActive = []
+  let previewTimer
   const imageStatus = (id) => {
     if (!id || !Images) return "failed"
     try {
@@ -57,11 +70,21 @@ function registerMarket(ctx, shared) {
       return "failed"
     }
   }
+  const slotStatus = (name, id, index) => {
+    if (previewFailed.has(`${name}:${index}`)) return "failed"
+    return id ? imageStatus(id) : "loading"
+  }
   const clearPreviews = () => {
     previewSeq++
+    if (previewTimer) {
+      clearTimeout(previewTimer)
+      previewTimer = undefined
+    }
+    previewQueue = []
+    previewActive = []
     if (Images) {
       const unique = new Set()
-      for (const ids of previewIds.values()) for (const id of ids) unique.add(id)
+      for (const ids of previewIds.values()) for (const id of ids) if (id) unique.add(id)
       for (const id of unique) {
         try {
           Images.Release(id)
@@ -70,7 +93,60 @@ function registerMarket(ctx, shared) {
     }
     previewIds = new Map()
     previewShots = new Map()
+    previewFailed = new Set()
   }
+
+  // Top-of-page cards are the ones the user sees first; lower cards wait for a free image slot.
+  const visibleCardCount = (total) => {
+    const cols = Layout && Layout.Narrow && Layout.Narrow() ? 1 : 2
+    try {
+      const height = Windows && Windows.ParentBounds ? Windows.ParentBounds()?.height : 0
+      if (height > 0) return Math.min(total, 8, Math.max(1, Math.ceil((height - 150) / 280)) * cols)
+    } catch {}
+    return Math.min(total, 4)
+  }
+
+  const pumpPreviews = (seq) => {
+    if (seq !== previewSeq || !Images) return
+    let dirty = false
+    previewActive = previewActive.filter((task) => {
+      const status = imageStatus(task.id)
+      if (status === "loading") return true
+      if (status === "failed") previewFailed.add(`${task.name}:${task.index}`)
+      dirty = true
+      return false
+    })
+    while (previewActive.length < PREVIEW_CONCURRENCY && previewQueue.length) {
+      const task = previewQueue.shift()
+      let id = null
+      try {
+        id = Images.Load(task.src, { maxSize: 360 })
+      } catch {}
+      if (!id) {
+        previewFailed.add(`${task.name}:${task.index}`)
+        dirty = true
+        continue
+      }
+      const ids = previewIds.get(task.name)
+      if (ids) ids[task.index] = id
+      const status = imageStatus(id)
+      if (status === "loading") {
+        previewActive.push({ ...task, id })
+      } else {
+        if (status === "failed") previewFailed.add(`${task.name}:${task.index}`)
+        dirty = true
+      }
+    }
+    if (dirty) changed.Fire()
+    if (seq === previewSeq && (previewActive.length || previewQueue.length)) {
+      if (previewTimer) clearTimeout(previewTimer)
+      previewTimer = setTimeout(() => {
+        previewTimer = undefined
+        pumpPreviews(seq)
+      }, PREVIEW_TICK_MS)
+    }
+  }
+
   const loadPreviews = async (rows) => {
     clearPreviews()
     const names = [...new Set(rows.map((entry) => entry.name))].slice(0, 20)
@@ -80,34 +156,41 @@ function registerMarket(ctx, shared) {
     try {
       const result = await rpc(Server, "previews", { names })
       if (seq !== previewSeq) return
+      const byName = new Map()
       for (const item of result.items || []) {
         const images = Array.isArray(item?.images)
           ? item.images.filter((src) => typeof src === "string" && /^https:\/\//i.test(src)).slice(0, 6)
           : []
         if (!images.length) continue
         previewShots.set(item.name, images)
-        const ids = []
-        for (const src of images.slice(0, CARD_SHOTS)) {
-          try {
-            const id = Images.Load(src, { maxSize: 360 })
-            if (id) ids.push(id)
-          } catch {}
-        }
-        if (ids.length) previewIds.set(item.name, ids)
+        previewIds.set(item.name, Array.from({ length: Math.min(CARD_SHOTS, images.length) }, () => null))
+        byName.set(item.name, images.slice(0, CARD_SHOTS))
       }
+      const cards = names.flatMap((name) => (byName.has(name) ? [{ name, images: byName.get(name) }] : []))
+      const visible = visibleCardCount(cards.length)
+      const priority = cards.slice(0, visible)
+      const rest = cards.slice(visible)
+      // First screenshot of each visible card lands first; secondary tiles and below-fold cards follow.
+      for (let index = 0; index < CARD_SHOTS; index++) {
+        for (const card of priority) if (card.images[index]) previewQueue.push({ name: card.name, index, src: card.images[index] })
+      }
+      for (let index = 0; index < CARD_SHOTS; index++) {
+        for (const card of rest) if (card.images[index]) previewQueue.push({ name: card.name, index, src: card.images[index] })
+      }
+      pumpPreviews(seq)
     } catch {}
   }
   const previewVersion = () => {
     if (!Images || !previewIds.size) return "previews:none"
     return [...previewIds.entries()]
-      .flatMap(([name, ids]) => ids.map((id, index) => `${name}:${index}:${imageStatus(id)}`))
+      .flatMap(([name, ids]) => ids.map((id, index) => `${name}:${index}:${slotStatus(name, id, index)}`))
       .join("|")
   }
   const shotsOf = (name) => previewShots.get(name) || []
   const previewBlock = (entry) => {
     const ids = previewIds.get(entry.name) || []
     const tiles = ids.flatMap((id, index) => {
-      const status = imageStatus(id)
+      const status = slotStatus(entry.name, id, index)
       if (status === "failed") return []
       if (status !== "loaded") {
         return [

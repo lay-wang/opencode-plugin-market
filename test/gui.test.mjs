@@ -805,6 +805,64 @@ const tabsBack = find(page.render(view, {}), (n) => n.type === "tabs" && n.props
 tabsBack.props.onChange({ value: "discover" })
 await new Promise((r) => setTimeout(r, 20))
 
+// 4g) Preview loading is capped at 4 concurrent Images.Load calls, visible (top) cards first, and further tiles queue behind them.
+// Let the previous search-box debounce settle before swapping in the queue fixture.
+await new Promise((r) => setTimeout(r, 240))
+const originalLoad = images.Load
+const originalState = images.State
+const originalQueueMarket = rpcResults.market
+const originalQueuePreviews = rpcResults.previews
+const queueRows = Array.from({ length: 8 }, (_, index) => entry(`queue-${index}`))
+rpcResults.market = () => ({ at: Date.now(), total: queueRows.length, items: queueRows, categories: [], counts })
+rpcResults.previews = (input) => ({
+  items: input.names.map((name) => ({
+    name,
+    images: [
+      `https://raw.githubusercontent.com/acme/${name}/HEAD/a.png`,
+      `https://raw.githubusercontent.com/acme/${name}/HEAD/b.png`,
+    ],
+  })),
+})
+const held = []
+const heldStates = new Map()
+images.Load = (src) => {
+  const id = `held-${held.length}`
+  held.push(src)
+  heldStates.set(id, { status: "loading" })
+  return id
+}
+images.State = (id) => heldStates.get(id) || originalState(id)
+const queueRefresh = find(page.render(view, {}), (n) => n.type === "iconButton" && n.props?.key === "refresh")
+queueRefresh.props.onPress()
+await new Promise((r) => setTimeout(r, 30))
+assert.equal(held.length, 4, "only four image loads are in flight at once")
+assert.deepEqual(
+  held.map((src) => src.match(/acme\/([^/]+)\//)[1]),
+  ["queue-0", "queue-1", "queue-2", "queue-3"],
+  "visible cards' first screenshots load before anything else",
+)
+const queueTree = page.render(view, {})
+assert.ok(find(queueTree, (n) => n.props?.key === "preview-loading-queue-0-0"), "pending tile keeps a placeholder")
+assert.ok(find(queueTree, (n) => n.props?.key === "preview-loading-queue-4-0"), "below-fold cards stay queued without fetching")
+heldStates.set("held-0", { status: "loaded", width: 640, height: 360 })
+await new Promise((r) => setTimeout(r, 180))
+assert.equal(held.length, 5, "a finished image frees one slot for the next queued tile")
+assert.match(held[4], /acme\/queue-0\/HEAD\/b\.png$/, "next in queue is the same visible card's second screenshot")
+const loadedQueueTree = page.render(view, {})
+assert.ok(find(loadedQueueTree, (n) => n.type === "image" && n.props?.key === "preview-queue-0-0"), "loaded image appears while others wait")
+
+// Restore the normal stubs and reload the regular fixture so the remaining checks see the usual page.
+images.Load = originalLoad
+images.State = originalState
+rpcResults.market = originalQueueMarket
+rpcResults.previews = originalQueuePreviews
+const restoreRefresh = find(page.render(view, {}), (n) => n.type === "iconButton" && n.props?.key === "refresh")
+restoreRefresh.props.onPress()
+await new Promise((r) => setTimeout(r, 30))
+const restoredTree = page.render(view, {})
+assert.ok(find(restoredTree, (n) => n.props?.key === "card-opencode-page-0"), "normal fixture restored after queue test")
+console.log("preview concurrency + priority ok")
+
 // 5) Header hidden -> slot renders null.
 const headerStore = services.Store.Value("header", true)
 // 6) commands run
