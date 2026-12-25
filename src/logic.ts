@@ -600,16 +600,22 @@ const resolveImageUrl = (src: string, owner: string, repo: string): string | nul
 
 const decorationRegex = /(^|[^a-z])(badge|badges|shield|shields|logo|logos|icon|icons|favicon|avatar|emoji|sprite)([^a-z]|$)/i
 
+const imagePath = (url: string) => {
+  try {
+    const parsed = new URL(url)
+    let path = parsed.pathname.toLowerCase()
+    const head = path.indexOf("/head/")
+    if (head >= 0) path = path.slice(head + 6)
+    return { host: parsed.hostname.toLowerCase(), path }
+  } catch {
+    return { host: "", path: "" }
+  }
+}
+
 /** Badges, shields and logos are not screenshots; only content images become previews. */
 const isDecorationImage = (url: string, alt: string) => {
-  let parsed: URL
-  try {
-    parsed = new URL(url)
-  } catch {
-    return true
-  }
-  const host = parsed.hostname.toLowerCase()
-  const path = parsed.pathname.toLowerCase()
+  const { host, path } = imagePath(url)
+  if (!host) return true
   if (path.endsWith(".svg")) return true
   if (
     /(shields\.io|badgen\.net|badge\.fury\.io|codecov\.io|coveralls\.io|travis-ci\.|circleci\.com|david-dm\.org|snyk\.io|bundlephobia\.com|packagephobia\.com|nodei\.co|trendshift\.io)/i.test(
@@ -622,47 +628,149 @@ const isDecorationImage = (url: string, alt: string) => {
   return decorationRegex.test(`${path} ${alt}`)
 }
 
-/**
- * Image sources from a README, in document order: Markdown inline/reference images and HTML `<img>`, with relative
- * paths resolved against the repository's default branch. Badges, shields, logos and unsafe hosts are dropped.
- */
-export function readmeImageCandidates(readme: string, owner: string, repo: string): string[] {
+type ReadmeImage = {
+  url: string
+  alt: string
+  heading: string
+  index: number
+  width: number | null
+  height: number | null
+}
+
+const cleanReadme = (readme: string): string => {
+  const kept: string[] = []
+  let fence: string | null = null
+  for (const line of readme.split(/\r?\n/)) {
+    const marker = line.match(/^ {0,3}(```+|~~~+)/)
+    if (marker) {
+      if (!fence) fence = marker[1][0]
+      else if (fence === marker[1][0]) fence = null
+      kept.push("")
+      continue
+    }
+    kept.push(fence ? "" : line.replace(/`[^`]*`/g, " "))
+  }
+  return kept.join("\n").replace(/<!--[\s\S]*?-->/g, (comment) => comment.replace(/[^\n]/g, " "))
+}
+
+const scanReadmeImages = (readme: string, owner: string, repo: string): ReadmeImage[] => {
   if (!readme || !owner || !repo) return []
-  const text = readme
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/~~~[\s\S]*?~~~/g, " ")
-    .replace(/<!--[\s\S]*?-->/g, " ")
+  const text = cleanReadme(readme)
   const references = new Map<string, string>()
   for (const line of text.split(/\r?\n/)) {
     const ref = line.match(/^\s{0,3}\[([^\]]+)\]:\s*<?([^\s>]+)>?/i)
     if (ref) references.set(ref[1].trim().toLowerCase(), ref[2])
   }
-  const out: string[] = []
-  const seen = new Set<string>()
-  const add = (src: string, alt: string) => {
-    const url = resolveImageUrl(src, owner, repo)
-    if (!url || seen.has(url) || isDecorationImage(url, alt)) return
-    seen.add(url)
-    out.push(url)
+  const headings: Array<{ index: number; title: string }> = []
+  for (const match of text.matchAll(/^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/gm)) {
+    headings.push({ index: match.index ?? 0, title: match[2].trim() })
+  }
+  const headingAt = (index: number) => {
+    let current = ""
+    for (const heading of headings) {
+      if (heading.index > index) break
+      current = heading.title
+    }
+    return current
   }
   const attr = (attrs: string, name: string) => {
     const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(attrs)
     return match ? match[1] ?? match[2] ?? match[3] ?? "" : ""
   }
+  const number = (value: string) => (/^\d+$/.test(value.trim()) ? Number(value.trim()) : null)
+  const out: ReadmeImage[] = []
+  const add = (raw: string, alt: string, index: number, width: number | null = null, height: number | null = null) => {
+    const url = resolveImageUrl(raw, owner, repo)
+    if (!url) return
+    out.push({ url, alt, heading: headingAt(index), index, width, height })
+  }
   const pattern =
     /!\[([^\]]*)\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)|!\[([^\]]*)\]\[([^\]]*)\]|<img\b([^>]*)>/gi
   for (const match of text.matchAll(pattern)) {
+    const index = match.index ?? 0
     if (match[6] !== undefined) {
-      add(attr(match[6], "src"), attr(match[6], "alt"))
+      add(
+        attr(match[6], "src"),
+        attr(match[6], "alt"),
+        index,
+        number(attr(match[6], "width")),
+        number(attr(match[6], "height")),
+      )
       continue
     }
     if (match[4] !== undefined) {
       const key = (match[5] || match[4]).trim().toLowerCase()
       const ref = references.get(key)
-      if (ref) add(ref, match[4])
+      if (ref) add(ref, match[4], index)
       continue
     }
-    add(match[2] ?? match[3] ?? "", match[1] ?? "")
+    add(match[2] ?? match[3] ?? "", match[1] ?? "", index)
   }
   return out
+}
+
+/**
+ * Image sources from a README, in document order: Markdown inline/reference images and HTML `<img>`, with relative
+ * paths resolved against the repository's default branch. Badges, shields, logos and unsafe hosts are dropped.
+ */
+export function readmeImageCandidates(readme: string, owner: string, repo: string): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const image of scanReadmeImages(readme, owner, repo)) {
+    if (isDecorationImage(image.url, image.alt) || seen.has(image.url)) continue
+    seen.add(image.url)
+    out.push(image.url)
+  }
+  return out
+}
+
+// Screenshots and demos make a card understandable; banners, logos, charts and badges do not. Assets with these words
+// in the file name or alt text are never chosen as previews.
+const nonPreviewToken =
+  /(^|[^a-z0-9])(banner|banners|hero|cover|coverimage|waitlist|promo|promotion|sponsor|sponsors|wordmark|chart|charts|graph|graphs|plot|plots|benchmark|benchmarks|diagram|diagrams|architecture|flowchart|flowcharts|uml|star-history|starhistory|social|opengraph|tracking|pixel|pixels)([^a-z0-9]|$)/i
+
+const previewScore = (image: ReadmeImage): number => {
+  const { path } = imagePath(image.url)
+  const hay = `${image.heading} ${image.alt} ${path}`.toLowerCase()
+  let score = 1
+  if (/screenshots?|截图|截圖/.test(hay)) score += 8
+  if (/\bdemo\b|演示|示範/.test(hay)) score += 6
+  if (/\bpreview\b|预览|預覽/.test(hay)) score += 4
+  if (/showcase|examples?|示例|範例|walkthrough|how.?it.?works/.test(hay)) score += 4
+  if (
+    /\bui\b|interface|dashboard|panel|dialog|modal|terminal|editor|sidebar|settings|window|popup|overlay|widget|annotat|\breview\b|inbox|board/.test(
+      hay,
+    )
+  )
+    score += 3
+  if (/before.?after|result|output|feature/.test(hay)) score += 2
+  if (/\.gif(\?|$)/i.test(image.url)) score += 4
+  if (
+    /(^|[^a-z])(install(?:ation)?|setup|requirements?|license|contributing|credits|acknowledg|sponsors?|star history|benchmarks?|numbers|performance)([^a-z]|$)/i.test(
+      image.heading,
+    )
+  )
+    score -= 7
+  if (/(^|[^a-z])(tests?|coverage|workflow|pipeline|bundle|dependencies)([^a-z]|$)/i.test(`${path} ${image.alt}`)) score -= 5
+  return score
+}
+
+/**
+ * Preview candidates from a README, best first: real screenshots/demos beat decorative banners, charts and diagrams.
+ * Returns an empty list when the repository shows no usable preview image.
+ */
+export function rankReadmeImages(readme: string, owner: string, repo: string): string[] {
+  const seen = new Set<string>()
+  const scored: Array<{ url: string; score: number; index: number }> = []
+  for (const image of scanReadmeImages(readme, owner, repo)) {
+    if (isDecorationImage(image.url, image.alt) || seen.has(image.url)) continue
+    if ((image.width !== null && image.width < 140) || (image.height !== null && image.height < 70)) continue
+    const { path } = imagePath(image.url)
+    if (nonPreviewToken.test(`${path} ${image.alt}`)) continue
+    const score = previewScore(image)
+    if (score <= 0) continue
+    seen.add(image.url)
+    scored.push({ url: image.url, score, index: image.index })
+  }
+  return scored.sort((a, b) => b.score - a.score || a.index - b.index).map((item) => item.url)
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { addEntry, cacheSlot, entrySpec, localSpec, matches, newer, pairDisabled, pluginsElements, pluginsOf, readmeImageCandidates, removeEntry, removePluginEntries, retargetPluginEntries, samePackage, search, sortRows, tuiOnlyExports } from "../src/logic.ts"
+import { addEntry, cacheSlot, entrySpec, localSpec, matches, newer, pairDisabled, pluginsElements, pluginsOf, rankReadmeImages, readmeImageCandidates, removeEntry, removePluginEntries, retargetPluginEntries, samePackage, search, sortRows, tuiOnlyExports } from "../src/logic.ts"
 
 const cases = [
   ["newer: a patch ahead", newer("0.49.45", "0.49.42"), true],
@@ -268,3 +268,32 @@ assert.deepEqual(readmeImageCandidates("![Remote](https://example.com/shot.webp)
 assert.deepEqual(readmeImageCandidates("![Remote](http://example.com/shot.png)", "acme", "demo"), ["https://example.com/shot.png"], "readme: http URLs upgrade to https")
 assert.deepEqual(readmeImageCandidates("![IP](https://10.0.0.5/shot.png)", "acme", "demo"), [], "readme: private hosts are rejected")
 console.log("readme preview image candidates ok")
+
+
+// Preview ranking picks real screenshots/demos over logos, banners and charts; no usable image means no preview.
+const rankingReadme = `# Demo
+![Logo](assets/logo.png)
+![Build](https://img.shields.io/badge/build-passing-green)
+![Hero](assets/hero.png)
+## Numbers
+![Chart](assets/chart.png)
+## Screenshots
+![Settings panel](assets/settings.png)
+![Demo](assets/demo.gif)
+<IMG src="assets/tiny.png" width="48" height="30">
+<img src="assets/architecture.png" alt="Architecture diagram">
+`
+assert.deepEqual(
+  rankReadmeImages(rankingReadme, "acme", "demo"),
+  [
+    "https://raw.githubusercontent.com/acme/demo/HEAD/assets/demo.gif",
+    "https://raw.githubusercontent.com/acme/demo/HEAD/assets/settings.png",
+  ],
+  "preview ranking prefers demo/screenshot media and filters decorations",
+)
+assert.deepEqual(
+  rankReadmeImages("![Logo](assets/logo.png)\n<img src=\"assets/cover.png\">\n## Benchmarks\n![Chart](assets/chart.png)", "acme", "demo"),
+  [],
+  "preview ranking returns nothing when only banners, logos or charts exist",
+)
+console.log("readme preview ranking ok")

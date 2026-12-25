@@ -584,7 +584,7 @@ try {
   const installedNow = await call("npmSearch", { query: "tui", limit: 10, offset: 0 })
   assert.equal(installedNow.items.find((item) => item.name === "unlisted-tui")?.installed, false, "npm search keeps unlisted packages separate")
 
-  // Display previews: README content image first, GitHub's generated social preview second, otherwise no image.
+  // Display previews: rank README content images (screenshots/demos over banners and charts); no fallback card.
   const previewFetches = []
   const textResponse = (text) => ({ ok: true, status: 200, headers: new Headers({ "content-type": "text/plain" }), text: async () => text })
   const imageHead = (type = "image/png", length = "5000") => ({
@@ -608,7 +608,7 @@ try {
       return textResponse("![Logo](assets/logo.png)\n![Badge](https://img.shields.io/npm/v/x)\n![Demo](assets/demo.png)\n<img src=\"assets/other.png\">")
     }
     if (href === "https://raw.githubusercontent.com/acme/preview-fallback/HEAD/README.md") {
-      return textResponse("# No screenshots")
+      return textResponse("# No screenshots\n![Banner](assets/banner.png)\n## Benchmarks\n![Chart](assets/chart.png)")
     }
     if (href === "https://raw.githubusercontent.com/acme/preview-fallback/HEAD/readme.md") return { ok: false, status: 404, headers: new Headers() }
     if (href === "https://raw.githubusercontent.com/acme/preview-ok/HEAD/assets/demo.png" && init.method === "HEAD") return imageHead()

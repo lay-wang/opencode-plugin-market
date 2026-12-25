@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { Market } from "./rpc.ts"
-import { addEntry, arraySpan, bareSpec, cacheSlot, core, desktop, entrySpec, localSpec, matches, newer, pairDisabled, pluginsOf, readmeImageCandidates, removeEntry, removePluginEntries, retargetPluginEntries, samePackage, search, sortRows, tuiOnlyExports } from "./logic.ts"
+import { addEntry, arraySpan, bareSpec, cacheSlot, core, desktop, entrySpec, localSpec, matches, newer, pairDisabled, pluginsOf, rankReadmeImages, removeEntry, removePluginEntries, retargetPluginEntries, samePackage, search, sortRows, tuiOnlyExports } from "./logic.ts"
 import type { Filters, SortDir, SortField } from "./logic.ts"
 import fs from "node:fs/promises"
 import { spawn } from "node:child_process"
@@ -403,7 +403,7 @@ async function readmePreview(repo: string): Promise<string | null> {
   for (const file of ["README.md", "readme.md"]) {
     const text = await fetchLimitedText(`https://raw.githubusercontent.com/${owner}/${name}/HEAD/${file}`)
     if (!text) continue
-    candidates.push(...readmeImageCandidates(text, owner, name))
+    candidates.push(...rankReadmeImages(text, owner, name))
     if (candidates.length) break
   }
   const checked = candidates.slice(0, 4)
