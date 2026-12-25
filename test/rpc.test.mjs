@@ -332,6 +332,10 @@ try {
     "dual-cli": { version: "2.0.0", description: "CLI plugin that gains a server part", exports: { ".": "./src/index.ts", "./tui": "./src/tui.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
     "flip-cli": { version: "2.0.0", description: "Server plugin that becomes CLI-only", exports: { "./tui": "./src/tui.ts" }, dependencies: {} },
     "dup-install": { version: "2.0.0", description: "Server plugin update", exports: { ".": "./src/index.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
+    "roll-pkg": { version: "1.0.0", description: "Server plugin", exports: { ".": "./src/index.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
+    "fail-reinstall": { version: "2.0.0", description: "Server plugin", exports: { ".": "./src/index.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
+    "obj-pkg": { version: "2.0.0", description: "Server plugin", exports: { ".": "./src/index.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
+    "obj-up": { version: "2.0.0", description: "Server plugin", exports: { ".": "./src/index.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
   }
   globalThis.fetch = async (url) => {
     const href = String(url)
@@ -356,6 +360,12 @@ try {
     }
     if (name === "dup-install") {
       runtime = [{ id: "dup-install", source: { target: "dup-install@2.0.0", version: "2.0.0" }, state: { status: "active" } }]
+    }
+    if (name === "obj-pkg" || name === "obj-up") {
+      runtime = [{ id: name, source: { target: `${name}@2.0.0`, version: "2.0.0" }, state: { status: "active" } }]
+    }
+    if (name === "fail-reinstall") {
+      runtime = [{ id: "fail-reinstall", source: { target: "fail-reinstall@2.0.0", version: "2.0.0" }, state: { status: "error", error: "boom" } }]
     }
     return { ok: true, status: 200, json: async () => structuredClone(latest[name] ?? {}) }
   }
@@ -448,6 +458,48 @@ try {
   assert.deepEqual(done, { state: "done", ok: true, error: null, restart: true }, "server-to-CLI update succeeds")
   assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")).plugins, [], "server config no longer lists the CLI-only version")
   assert.deepEqual(JSON.parse(await readFile(join(configDir, "cli.json"), "utf8")).plugins, ["dual-cli@2.0.0", "flip-cli@2.0.0"], "CLI-only version moved to cli.json")
+
+  // A failed target write leaves every config untouched, including the old pin in cli.json.
+  await writeFile(configPath, '{"theme":"dark"}\n')
+  await writeFile(join(configDir, "cli.json"), JSON.stringify({ plugins: ["roll-pkg@0.9.0"] }) + "\n")
+  started = await call("install", { name: "roll-pkg" })
+  assert.equal(started.ok, true, "install with a malformed target starts a job")
+  done = await poll("roll-pkg")
+  assert.equal(done.ok, false, "install fails when the target cannot be written")
+  assert.equal(done.error, "err.configNoPlugins", "install reports the malformed config")
+  assert.equal(await readFile(configPath, "utf8"), '{"theme":"dark"}\n', "malformed config is untouched")
+  assert.deepEqual(JSON.parse(await readFile(join(configDir, "cli.json"), "utf8")).plugins, ["roll-pkg@0.9.0"], "old pin in cli.json survives a failed install")
+
+  // A server plugin whose new version fails to load is rolled back to the old pin.
+  await writeFile(configPath, '{\n  "plugins": [\n    "fail-reinstall@1.0.0"\n  ]\n}\n')
+  runtime = [{ id: "fail-reinstall", source: { target: "fail-reinstall@1.0.0", version: "1.0.0" }, state: { status: "active" } }]
+  started = await call("install", { name: "fail-reinstall" })
+  assert.equal(started.ok, true, "reinstall that will fail starts a job")
+  done = await poll("fail-reinstall")
+  assert.deepEqual(done, { state: "done", ok: false, error: "err.loadFailed" }, "reinstall reports the load failure")
+  assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")).plugins, ["fail-reinstall@1.0.0"], "failed reinstall restores the old pin")
+
+  // Object-form entries ({ package, options }) are installed, updated and uninstalled without losing options.
+  const objectConfig = (spec) => JSON.stringify({ plugins: [{ package: spec, options: { x: 1 } }] }, null, 2) + "\n"
+  await writeFile(configPath, objectConfig("obj-pkg@1.0.0"))
+  runtime = []
+  started = await call("install", { name: "obj-pkg" })
+  assert.equal(started.ok, true, "object-form reinstall starts a job")
+  done = await poll("obj-pkg")
+  assert.deepEqual(done, { state: "done", ok: true, error: null }, "object-form reinstall succeeds")
+  assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")).plugins, [{ package: "obj-pkg@2.0.0", options: { x: 1 } }], "object-form reinstall keeps options and updates the pin")
+
+  await writeFile(configPath, objectConfig("obj-up@1.0.0"))
+  runtime = [{ id: "obj-up", source: { target: "obj-up@1.0.0", version: "1.0.0" }, state: { status: "active" } }]
+  started = await call("update", { name: "obj-up" })
+  assert.equal(started.ok, true, "object-form update starts a job")
+  done = await poll("obj-up")
+  assert.deepEqual(done, { state: "done", ok: true, error: null }, "object-form update succeeds")
+  assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")).plugins, [{ package: "obj-up@2.0.0", options: { x: 1 } }], "object-form update keeps options")
+
+  runtime = []
+  assert.deepEqual(await call("uninstall", { name: "obj-up" }), { ok: true, error: null }, "uninstall removes an object-form entry")
+  assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")).plugins, [], "object-form entry is gone")
 
   const installedNow = await call("npmSearch", { query: "tui", limit: 10 })
   assert.equal(installedNow.items.find((item) => item.name === "unlisted-tui")?.installed, false, "npm search keeps unlisted packages separate")

@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { Market } from "./rpc.ts"
-import { addEntry, bareSpec, cacheSlot, core, desktop, localSpec, matches, newer, pairDisabled, pluginsOf, removeEntry, samePackage, search, sortRows, tuiOnlyExports } from "./logic.ts"
+import { addEntry, bareSpec, cacheSlot, core, desktop, entrySpec, localSpec, matches, newer, pairDisabled, pluginsOf, removeEntry, removePluginEntries, retargetPluginEntries, samePackage, search, sortRows, tuiOnlyExports } from "./logic.ts"
 import type { Filters, SortDir, SortField } from "./logic.ts"
 import fs from "node:fs/promises"
 import { spawn } from "node:child_process"
@@ -165,15 +165,7 @@ async function cliTarget(): Promise<string> {
 
 /** The strings an entries array lists, accepting both plain specs and `{ package }` objects. */
 function entrySpecs(src: string): string[] {
-  return pluginsOf(src)
-    .map((entry) =>
-      typeof entry === "string"
-        ? entry
-        : typeof (entry as { package?: unknown })?.package === "string"
-          ? (entry as { package: string }).package
-          : "",
-    )
-    .filter(Boolean)
+  return pluginsOf(src).map(entrySpec).filter(Boolean)
 }
 
 type SavedConfig = { path: string; src: string }
@@ -601,6 +593,8 @@ export default Plugin.define({
     }
 
     const install = async (input: { name: string }) => {
+      const written = new Map<string, string>()
+      let saved: SavedConfig[] = []
       try {
         if (!/^(@[\w.-]+\/)?[\w.-]+$/.test(input.name)) throw new Error("err.badName")
         // Pin the version npm publishes. A bare spec is resolved through this machine's npm mirror at load time, and
@@ -611,32 +605,78 @@ export default Plugin.define({
         await download(["plugin", "add", spec])
         // A package that exports only `./tui` is a CLI plugin: OpenCode loads it from cli.json, never from the server.
         const target = tuiOnly ? await cliTarget() : await writeTarget()
-        // Re-installing a newer version replaces the earlier pin instead of listing the package twice.
-        for (const item of await readConfigs(true)) {
-          const olds = (pluginsOf(item.src) as unknown[]).filter(
-            (entry): entry is string =>
-              typeof entry === "string" && !entry.startsWith("-") && samePackage(bareSpec(entry), input.name) && entry !== spec,
-          )
-          if (!olds.length) continue
-          await patchConfig(
-            item.path,
-            (src) => {
-              let out = src
-              for (const old of olds) out = removeEntry(out, old)
-              return out
-            },
-            (before) => before.filter((entry) => !olds.includes(entry as string)),
-          )
+        saved = await readConfigs(true)
+        const activeNamed = (entry: unknown) => {
+          const value = entrySpec(entry)
+          return Boolean(value) && !value.startsWith("-") && samePackage(bareSpec(value), input.name)
         }
-        await patchConfig(target, (src) => (pluginsOf(src).includes(spec) ? src : addEntry(src, spec)), (before) => [...before, spec])
+        const oldString = (entry: unknown) => typeof entry === "string" && activeNamed(entry) && entry !== spec
+        const oldObject = (entry: unknown) =>
+          typeof entry === "object" && entry !== null && activeNamed(entry) && entrySpec(entry) !== spec
+        // Installing a newer version replaces the earlier pin instead of listing the package twice.
+        for (const item of saved) {
+          const before = pluginsOf(item.src) as unknown[]
+          if (item.path === target) {
+            const already = before.some((entry) => activeNamed(entry) && entrySpec(entry) === spec)
+            if (already && !before.some(oldString) && !before.some(oldObject)) continue
+            await editConfig(
+              written,
+              item.path,
+              (src) => {
+                let out = removePluginEntries(src, oldString)
+                out = retargetPluginEntries(out, oldObject, spec)
+                const has = (pluginsOf(out) as unknown[]).some((entry) => activeNamed(entry) && entrySpec(entry) === spec)
+                return has ? out : addEntry(out, spec)
+              },
+              (entries) => {
+                const out: unknown[] = []
+                let has = false
+                for (const entry of entries) {
+                  if (!activeNamed(entry)) {
+                    out.push(entry)
+                    continue
+                  }
+                  const value = entrySpec(entry)
+                  if (value === spec) {
+                    out.push(entry)
+                    has = true
+                  } else if (typeof entry === "object" && entry !== null) {
+                    out.push({ ...(entry as Record<string, unknown>), package: spec })
+                    has = true
+                  }
+                }
+                if (!has) out.push(spec)
+                return out
+              },
+            )
+          } else {
+            if (!before.some(activeNamed)) continue
+            await editConfig(
+              written,
+              item.path,
+              (src) => removePluginEntries(src, activeNamed),
+              (entries) => entries.filter((entry) => !activeNamed(entry)),
+            )
+          }
+        }
         if (tuiOnly) return { ok: true, error: null, restart: true }
-        if (!(await settle(input.name, true, 90_000))) return { ok: false, error: "err.notLoaded" }
-        // An installed plugin can still be broken; say so now rather than leaving a silently dead row.
+        if (!(await settle(input.name, true, 90_000))) {
+          await rollbackConfigs(saved, written)
+          return { ok: false, error: "err.notLoaded" }
+        }
+        // An installed plugin can still be broken; say so now and restore the config instead of leaving a dead pin.
         const loaded = find(await list(), input.name)
-        if (!loaded) return { ok: false, error: "err.notLoaded" }
-        if (loaded.state.status !== "active") return { ok: false, error: "err.loadFailed" }
+        if (!loaded) {
+          await rollbackConfigs(saved, written)
+          return { ok: false, error: "err.notLoaded" }
+        }
+        if (loaded.state.status !== "active") {
+          await rollbackConfigs(saved, written)
+          return { ok: false, error: "err.loadFailed" }
+        }
         return { ok: true, error: null }
       } catch (error) {
+        await rollbackConfigs(saved, written)
         return { ok: false, error: error instanceof Error ? error.message : String(error) }
       }
     }
@@ -646,18 +686,25 @@ export default Plugin.define({
       let saved: SavedConfig[] = []
       try {
         saved = await readConfigs(true)
+        const match = (entry: unknown) => {
+          const value = entrySpec(entry)
+          return Boolean(value) && !value.startsWith("-") && samePackage(bareSpec(value), input.name)
+        }
         let lastSpec = ""
         let removed = false
         for (const item of saved) {
           for (;;) {
             const current = await fs.readFile(item.path, "utf8")
-            const spec = (pluginsOf(current) as unknown[])
-              .filter((entry): entry is string => typeof entry === "string")
-              .find((entry) => !entry.startsWith("-") && samePackage(bareSpec(entry), input.name))
-            if (!spec) break
-            await editConfig(written, item.path, (src) => removeEntry(src, spec), (before) => removeOne(before, spec))
+            const hit = (pluginsOf(current) as unknown[]).find(match)
+            if (hit === undefined) break
+            await editConfig(
+              written,
+              item.path,
+              (src) => removePluginEntries(src, match),
+              (before) => before.filter((entry) => !match(entry)),
+            )
             if ((await fs.readFile(item.path, "utf8")) === current) break
-            lastSpec = spec
+            lastSpec = entrySpec(hit)
             removed = true
           }
         }
@@ -739,24 +786,51 @@ export default Plugin.define({
       try {
         if (!/^(@[\w.-]+\/)?[\w.-]+$/.test(input.name)) throw new Error("err.badName")
         saved = await readConfigs(true)
-        const sources = saved
-          .map((item) => ({
-            path: item.path,
-            specs: (pluginsOf(item.src) as unknown[])
-              .filter((entry): entry is string => typeof entry === "string")
-              .filter((entry) => !entry.startsWith("-") && samePackage(bareSpec(entry), input.name)),
-          }))
-          .filter((item) => item.specs.length)
+        const matchesName = (entry: unknown) => {
+          const value = entrySpec(entry)
+          return Boolean(value) && !value.startsWith("-") && samePackage(bareSpec(value), input.name)
+        }
+        const sources = saved.filter((item) => (pluginsOf(item.src) as unknown[]).some(matchesName))
         if (!sources.length) throw new Error("err.notConfigured")
-        const spec = sources[0].specs[0]
-        const before = (find(await list(), spec)?.source.version as string | undefined) ?? null
+        const before = (find(await list(), input.name)?.source.version as string | undefined) ?? null
         // The CLI's own `update` trusts the mirror's `latest` and so finds nothing; the version to move to is the one
         // npmjs publishes, and asking for it by number is what makes the download happen.
         const { version, tuiOnly } = await npmInfo(input.name)
         if (!version) throw new Error("err.noLatest")
         const next = `${input.name}@${version}`
-        if (sources.every((item) => item.specs.every((entry) => entry === next))) throw new Error("err.alreadyCurrent")
+        const currentSpecs = sources.flatMap((item) => (pluginsOf(item.src) as unknown[]).filter(matchesName).map(entrySpec))
+        if (currentSpecs.every((spec) => spec === next)) throw new Error("err.alreadyCurrent")
         await download(["plugin", "add", next])
+        // Strings move to the new pin; object entries keep their options with only the package spec bumped.
+        const rewrite = (src: string) => {
+          let out = retargetPluginEntries(
+            src,
+            (entry) => typeof entry === "object" && entry !== null && matchesName(entry) && entrySpec(entry) !== next,
+            next,
+          )
+          out = removePluginEntries(out, (entry) => typeof entry === "string" && matchesName(entry) && entry !== next)
+          const has = (pluginsOf(out) as unknown[]).some((entry) => matchesName(entry) && entrySpec(entry) === next)
+          return has ? out : addEntry(out, next)
+        }
+        const expectRewrite = (beforeEntries: unknown[]) => {
+          const out: unknown[] = []
+          let has = false
+          for (const entry of beforeEntries) {
+            if (!matchesName(entry)) {
+              out.push(entry)
+              continue
+            }
+            if (entrySpec(entry) === next) {
+              out.push(entry)
+              has = true
+            } else if (typeof entry === "object" && entry !== null) {
+              out.push({ ...(entry as Record<string, unknown>), package: next })
+              has = true
+            }
+          }
+          if (!has) out.push(next)
+          return out
+        }
         // Where a plugin is listed decides how it is verified; the new version's exports decide if it must move.
         const cliOnly = sources.every((item) => item.path === cliPath)
         if (tuiOnly && !cliOnly) {
@@ -765,30 +839,18 @@ export default Plugin.define({
             await editConfig(
               written,
               item.path,
-              (src) => {
-                let out = src
-                for (const old of item.specs) out = removeEntry(out, old)
-                return out
-              },
-              (before) => before.filter((entry) => !item.specs.includes(entry as string)),
+              (src) => removePluginEntries(src, matchesName),
+              (beforeEntries) => beforeEntries.filter((entry) => !matchesName(entry)),
             )
           }
-          await patchConfig(await cliTarget(), (src) => (pluginsOf(src).includes(next) ? src : addEntry(src, next)), (before) => [...before, next])
+          await editConfig(written, await cliTarget(), rewrite, expectRewrite)
           return { ok: true, error: null, restart: true }
         }
         // Every copy changes to the pinned spec; a file already holding only it is left alone.
         for (const item of sources) {
-          if (item.specs.every((entry) => entry === next)) continue
-          await editConfig(
-            written,
-            item.path,
-            (src) => {
-              let out = src
-              for (const old of item.specs) out = removeEntry(out, old)
-              return addEntry(out, next)
-            },
-            (beforeEntries) => [...item.specs.reduce((entries, old) => removeOne(entries, old), beforeEntries), next],
-          )
+          const entries = pluginsOf(item.src) as unknown[]
+          if (entries.filter(matchesName).every((entry) => entrySpec(entry) === next)) continue
+          await editConfig(written, item.path, rewrite, expectRewrite)
         }
         // A plugin listed in cli.json is loaded by the terminal client; the server runtime never sees it.
         if (cliOnly) return { ok: true, error: null, restart: true }

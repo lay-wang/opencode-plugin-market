@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { addEntry, cacheSlot, localSpec, matches, newer, pairDisabled, pluginsOf, removeEntry, samePackage, search, sortRows, tuiOnlyExports } from "../src/logic.ts"
+import { addEntry, cacheSlot, entrySpec, localSpec, matches, newer, pairDisabled, pluginsElements, pluginsOf, removeEntry, removePluginEntries, retargetPluginEntries, samePackage, search, sortRows, tuiOnlyExports } from "../src/logic.ts"
 
 const cases = [
   ["newer: a patch ahead", newer("0.49.45", "0.49.42"), true],
@@ -208,4 +208,29 @@ const mentionRemoved = removeEntry(mention, "b")
 assert.deepEqual(pluginsOf(mentionRemoved), ["a"], "jsonc: remove ignores the same text in a comment")
 assert.match(mentionRemoved, /mention "b" here/, "jsonc: comment mentioning the entry is untouched")
 console.log("config: plugin switch edits round-trip")
+
+// Object-form entries ({ package, options }) share the same array, so edit helpers must see and preserve them.
+const objects = `{
+  "plugins": [
+    "a",
+    {
+      "package": "b@1.0.0",
+      "options": { "x": 1 }
+    }
+  ]
+}
+`
+assert.equal(entrySpec("a@1.0.0"), "a@1.0.0", "entries: string spec")
+assert.equal(entrySpec({ package: "b@1.0.0" }), "b@1.0.0", "entries: object package spec")
+assert.equal(entrySpec(42), "", "entries: unknown scalar has no spec")
+assert.equal(pluginsElements(objects).length, 2, "entries: strings and objects are both elements")
+const withoutObject = removePluginEntries(objects, (entry) => entrySpec(entry).startsWith("b@"))
+assert.deepEqual(pluginsOf(withoutObject), ["a"], "entries: object entry is removed from the array")
+assert.doesNotMatch(withoutObject, /"x": 1/, "entries: removed object content is gone")
+const retargeted = retargetPluginEntries(objects, (entry) => entrySpec(entry).startsWith("b@"), "b@2.0.0")
+assert.deepEqual(pluginsOf(retargeted), ["a", { package: "b@2.0.0", options: { x: 1 } }], "entries: retarget keeps options")
+const inlineObjects = `{"plugins": [{"package": "a@1"}, {"package": "b@1"}]}`
+assert.deepEqual(pluginsOf(removePluginEntries(inlineObjects, (entry) => entrySpec(entry) === "a@1")), [{ package: "b@1" }], "entries: inline object removal keeps the comma sane")
+assert.deepEqual(pluginsOf(retargetPluginEntries(inlineObjects, (entry) => entrySpec(entry) === "b@1", "b@2")), [{ package: "a@1" }, { package: "b@2" }], "entries: inline object retarget")
+console.log("config: object-form entries")
 

@@ -295,6 +295,124 @@ export function addEntry(src: string, entry: string): string {
   return head + `\n${entryIndent}${literal}\n${lineIndent(src, span.close)}` + src.slice(span.close)
 }
 
+function removeRange(src: string, at: number, end: number): string {
+  const span = arraySpan(src)
+  if (!span) throw new Error("err.configNoPlugins")
+  const lineStart = src.lastIndexOf("\n", at - 1) + 1
+  const lineEnd = src.indexOf("\n", end)
+  const head = src.slice(lineStart, at).trim()
+  const tail = (lineEnd < 0 ? src.slice(end) : src.slice(end, lineEnd)).trim()
+  // A line holding nothing but the entry goes as a whole, which keeps the file's shape.
+  if (head === "" && (tail === "" || tail === ",") && lineStart > 0 && lineEnd > 0) {
+    const out = src.slice(0, lineStart) + src.slice(lineEnd + 1)
+    const close = span.close - (lineEnd + 1 - lineStart)
+    // Removing the last element also drops its dangling comma, even with a comment between it and `]`.
+    if (lastToken(out, lineStart, close)) return out
+    const prev = lastToken(out, span.open + 1, lineStart)
+    return prev && prev.char === "," ? out.slice(0, prev.end - 1) + out.slice(prev.end) : out
+  }
+  const before = src.slice(span.open, at).match(/,\s*$/)
+  if (before) return src.slice(0, span.open + before.index!) + src.slice(end)
+  const after = src.slice(end).match(/^\s*,\s*/)
+  return after ? src.slice(0, at) + src.slice(end + after[0].length) : src.slice(0, at) + src.slice(end)
+}
+
+/** The spec an entries-array element stands for: a string, or `{ package }` in the object form. */
+export const entrySpec = (value: unknown): string =>
+  typeof value === "string"
+    ? value
+    : typeof (value as { package?: unknown })?.package === "string"
+      ? (value as { package: string }).package
+      : ""
+
+export type PluginsElement = { start: number; end: number; value: unknown }
+
+/** Top-level elements of `plugins[]`, strings and `{ package }` objects alike, with their source bounds. */
+export function pluginsElements(src: string): PluginsElement[] {
+  const span = arraySpan(src)
+  if (!span) throw new Error("err.configNoPlugins")
+  const out: PluginsElement[] = []
+  let i = span.open + 1
+  while (i < span.close) {
+    i = skipTrivia(src, i)
+    if (i >= span.close) break
+    if (src[i] === ",") {
+      i++
+      continue
+    }
+    const start = i
+    if (src[i] === '"') {
+      const end = Math.min(stringEnd(src, i), span.close)
+      let value: unknown
+      try {
+        value = JSON.parse(src.slice(start, end))
+      } catch {}
+      out.push({ start, end, value })
+      i = end
+      continue
+    }
+    if (src[i] === "{" || src[i] === "[") {
+      let depth = 0
+      let j = i
+      while (j < span.close) {
+        const c = src[j]
+        if (c === '"') {
+          j = stringEnd(src, j)
+          continue
+        }
+        if (c === "/" && src[j + 1] === "/") {
+          while (j < span.close && src[j] !== "\n") j++
+          continue
+        }
+        if (c === "/" && src[j + 1] === "*") {
+          const close = src.indexOf("*/", j + 2)
+          j = close < 0 ? span.close : close + 2
+          continue
+        }
+        if (c === "{" || c === "[") depth++
+        else if ((c === "}" || c === "]") && --depth === 0) {
+          j++
+          break
+        }
+        j++
+      }
+      let value: unknown
+      try {
+        value = JSON.parse(stripJsonc(src.slice(start, j)))
+      } catch {}
+      out.push({ start, end: j, value })
+      i = j
+      continue
+    }
+    // An unexpected scalar token: leave it alone and move on.
+    while (i < span.close && src[i] !== ",") i++
+  }
+  return out
+}
+
+/** Removes every `plugins[]` element the predicate accepts, in either entry form. */
+export function removePluginEntries(src: string, match: (entry: unknown) => boolean): string {
+  let out = src
+  for (const hit of pluginsElements(src).filter((element) => match(element.value)).reverse()) {
+    out = removeRange(out, hit.start, hit.end)
+  }
+  return out
+}
+
+/** Re-points matching entries at `next`; object entries keep their other keys, such as options. */
+export function retargetPluginEntries(src: string, match: (entry: unknown) => boolean, next: string): string {
+  let out = src
+  for (const hit of pluginsElements(src).filter((element) => match(element.value)).reverse()) {
+    const value = hit.value
+    const replacement =
+      value && typeof value === "object" && !Array.isArray(value)
+        ? JSON.stringify({ ...(value as Record<string, unknown>), package: next })
+        : JSON.stringify(next)
+    out = out.slice(0, hit.start) + replacement + out.slice(hit.end)
+  }
+  return out
+}
+
 export function removeEntry(src: string, entry: string): string {
   const span = arraySpan(src)
   if (!span) throw new Error("err.configNoPlugins")
@@ -324,24 +442,7 @@ export function removeEntry(src: string, entry: string): string {
     i++
   }
   if (at < 0) return src
-  const end = at + literal.length
-  const lineStart = src.lastIndexOf("\n", at - 1) + 1
-  const lineEnd = src.indexOf("\n", end)
-  const head = src.slice(lineStart, at).trim()
-  const tail = (lineEnd < 0 ? src.slice(end) : src.slice(end, lineEnd)).trim()
-  // A line holding nothing but the entry goes as a whole, which keeps the file's shape.
-  if (head === "" && (tail === "" || tail === ",") && lineStart > 0 && lineEnd > 0) {
-    const out = src.slice(0, lineStart) + src.slice(lineEnd + 1)
-    const close = span.close - (lineEnd + 1 - lineStart)
-    // Removing the last element also drops its dangling comma, even with a comment between it and `]`.
-    if (lastToken(out, lineStart, close)) return out
-    const prev = lastToken(out, span.open + 1, lineStart)
-    return prev && prev.char === "," ? out.slice(0, prev.end - 1) + out.slice(prev.end) : out
-  }
-  const before = src.slice(span.open, at).match(/,\s*$/)
-  if (before) return src.slice(0, span.open + before.index!) + src.slice(end)
-  const after = src.slice(end).match(/^\s*,\s*/)
-  return after ? src.slice(0, at) + src.slice(end + after[0].length) : src.slice(0, at) + src.slice(end)
+  return removeRange(src, at, at + literal.length)
 }
 
 /** What a search reads. `label` is the human category name, added only for the index. */
