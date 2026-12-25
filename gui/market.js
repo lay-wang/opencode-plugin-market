@@ -33,7 +33,7 @@ function registerMarket(ctx, shared) {
     loadError: null,
     updates: [],
     updating: null,
-    npm: { hits: [], loading: false, error: null, searched: false },
+    npm: { hits: [], loading: false, error: null, searched: false, more: false, limit: 20, canMore: false },
     started: false,
   }
   let loadSeq = 0
@@ -149,21 +149,34 @@ function registerMarket(ctx, shared) {
   })
 
   // The npm tab: OpenDock-unlisted packages, searched by full text and ranked by downloads plus GitHub stars.
-  const loadNpm = async () => {
+  const NPM_PAGE = 20
+  const NPM_MAX = 60
+  const loadNpm = async (append = false) => {
     const mine = ++loadSeq
-    state.npm.loading = true
-    state.npm.error = null
+    const requestLimit = append ? Math.min(state.npm.limit + NPM_PAGE, NPM_MAX) : NPM_PAGE
+    if (append) {
+      state.npm.more = true
+    } else {
+      state.npm.loading = true
+      state.npm.error = null
+    }
     if (state.started) changed.Fire()
     try {
-      const next = await rpc(Server, "npmSearch", { query: editor.Text().trim(), limit: 20 })
+      const next = await rpc(Server, "npmSearch", { query: editor.Text().trim(), limit: requestLimit })
       if (mine !== loadSeq) return
       state.npm.hits = next.items
       state.npm.searched = true
+      state.npm.limit = requestLimit
+      state.npm.canMore = next.items.length >= requestLimit && requestLimit < NPM_MAX
     } catch (error) {
-      if (mine === loadSeq) state.npm.error = errorText(messageOf(error), T)
+      if (mine === loadSeq) {
+        if (append) state.error = errorText(messageOf(error), T)
+        else state.npm.error = errorText(messageOf(error), T)
+      }
     } finally {
       if (mine === loadSeq) {
         state.npm.loading = false
+        state.npm.more = false
         changed.Fire()
       }
     }
@@ -576,7 +589,21 @@ function registerMarket(ctx, shared) {
     if (np.error) return [ui.text(np.error, { key: "npm-error", size: 13, color: "status-danger", wrap: true, w: "full" })]
     if (!np.searched) return []
     if (!np.hits.length) return [ui.text(T("cli.npmEmpty"), { key: "npm-empty", size: 13, color: "text-weak", pad: 16 })]
-    return [ui.col({ key: "npm-cards", w: "full", cols: narrow ? 1 : 2, gap: 10 }, np.hits.map((hit) => npmCard(hit)))]
+    const out = [ui.col({ key: "npm-cards", w: "full", cols: narrow ? 1 : 2, gap: 10 }, np.hits.map((hit) => npmCard(hit)))]
+    if (np.canMore) {
+      out.push(
+        ui.row({ key: "npm-more-row", w: "full", justify: "center", mt: 6 }, [
+          ui.button({
+            key: "npm-more",
+            text: T("more"),
+            variant: "neutral",
+            loading: np.more,
+            onPress: () => void loadNpm(true),
+          }),
+        ]),
+      )
+    }
+    return out
   }
 
   const renderPage = (view, narrow) => {

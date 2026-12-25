@@ -502,19 +502,30 @@ editor.Submitted.Fire("boom")
 await new Promise((r) => setTimeout(r, 20))
 assert.ok(JSON.stringify(page.render(view, {})).includes("npm 搜索失败： HTTP 500"), "npm search errors show in the npm tab")
 rpcResults.npmSearch = (input) => ({
-  items: [
-    {
-      name: "unlisted-tui",
-      version: "2.0.0",
-      description: "TUI helper",
-      repo: null,
-      tuiOnly: true,
-      installed: false,
-      downloads: 1200,
-      stars: 34,
-    },
-  ],
+  items: Array.from({ length: Math.min(input.limit, 25) }, (_, index) => ({
+    name: `unlisted-${index}`,
+    version: "1.0.0",
+    description: "plugin",
+    repo: null,
+    tuiOnly: false,
+    installed: false,
+    downloads: 100 - index,
+    stars: 1,
+  })),
 })
+editor.SetText("popular")
+editor.Submitted.Fire("popular")
+await new Promise((r) => setTimeout(r, 20))
+assert.equal(npmCalls().at(-1).input.limit, 20, "first npm page asks for 20")
+const moreTree = page.render(view, {})
+const moreBtn = find(moreTree, (n) => n.type === "button" && n.props?.key === "npm-more")
+assert.ok(moreBtn, "a full page offers load more")
+moreBtn.props.onPress()
+await new Promise((r) => setTimeout(r, 20))
+assert.equal(npmCalls().at(-1).input.limit, 40, "load more asks for the next page")
+assert.equal(npmCalls().at(-1).input.query, "popular", "load more keeps the npm query")
+const afterMoreTree = page.render(view, {})
+assert.equal(find(afterMoreTree, (n) => n.type === "button" && n.props?.key === "npm-more"), undefined, "load more hides once fewer than the requested page came back")
 editor.SetText("")
 editor.Changed.Fire("")
 const npmTabs = find(page.render(view, {}), (n) => n.type === "tabs" && n.props?.key === "tabs")

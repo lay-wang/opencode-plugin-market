@@ -327,6 +327,8 @@ try {
     "unlisted-tui": { version: "2.0.0", description: "TUI only plugin", exports: { "./tui": "./src/tui.ts" }, dependencies: {} },
     "unlisted-noise": { version: "9.9.9", description: "noise" },
     "unlisted-sdk": { version: "1.0.0", description: "SDK wrapper, not a plugin", exports: { ".": "./index.js" }, dependencies: { "@opencode-ai/sdk": "^1.0.0" } },
+    "unlisted-text-plugin": { version: "1.0.0", description: "OpenCode plugin using plain host hooks", exports: { ".": "./index.js" }, dependencies: {} },
+    "unlisted-bridge": { version: "1.0.0", description: "A bridge to OpenCode", exports: { ".": "./index.js" }, dependencies: {} },
     "server-pkg": { version: "1.0.0", description: "Server plugin", exports: { ".": "./src/index.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
     "cli-only-pkg": { version: "1.0.0", description: "CLI plugin", exports: { "./tui": "./src/tui.ts" }, dependencies: {} },
     "cli-upd-pkg": { version: "2.0.0", description: "CLI plugin update", exports: { "./tui": "./src/tui.ts" }, dependencies: {} },
@@ -359,6 +361,8 @@ try {
             { package: { name: "unlisted-tui", version: "2.0.0", description: "tui desc" }, downloads: { monthly: 100 } },
             { package: { name: "unlisted-noise", version: "9.9.9", description: "noise" }, downloads: { monthly: 50000 } },
             { package: { name: "unlisted-sdk", version: "1.0.0", description: "sdk desc" }, downloads: { monthly: 50000 } },
+            { package: { name: "unlisted-text-plugin", version: "1.0.0", description: "text plugin desc" }, downloads: { monthly: 500 } },
+            { package: { name: "unlisted-bridge", version: "1.0.0", description: "bridge desc" }, downloads: { monthly: 5000 } },
             { package: { name: "unlisted-server", version: "1.2.3", description: "npm desc" }, downloads: { monthly: 900 } },
           ],
         }),
@@ -400,19 +404,25 @@ try {
   assert.ok(decodeURIComponent(lastSearch).includes("memory opencode plugin"), "npm search uses full text instead of a keyword all unlisted packages lack")
   assert.deepEqual(
     found.items.map((item) => item.name),
-    ["unlisted-server", "unlisted-tui"],
-    "npm search drops catalog entries, SDK-only packages and non-plugin noise",
+    ["unlisted-server", "unlisted-text-plugin", "unlisted-tui"],
+    "npm search drops catalog entries, SDK-only packages, bridges and noise while keeping text-declared plugins",
   )
-  assert.equal(found.items[0].downloads, 900, "npm search carries monthly downloads")
-  assert.equal(found.items[0].stars, 42, "npm search carries GitHub stars")
-  assert.equal(found.items[1].downloads, 100, "second hit keeps its downloads")
-  assert.equal(found.items[1].stars, 0, "no repository means no stars")
-  assert.equal(found.items[0].version, "1.2.3", "npm search reports the latest version")
-  assert.equal(found.items[0].repo, "https://github.com/acme/unlisted-server", "npm search normalizes the repository URL")
-  assert.equal(found.items[0].tuiOnly, false, "npm search classifies a server-capable package")
-  assert.equal(found.items[0].installed, false, "npm search reports not installed")
-  assert.equal(found.items[1].tuiOnly, true, "npm search classifies a TUI-only package")
-  assert.equal(found.items[1].description, "TUI only plugin", "npm search uses the package description")
+  const hitOf = (name) => found.items.find((item) => item.name === name)
+  const serverHit = hitOf("unlisted-server")
+  const tuiHit = hitOf("unlisted-tui")
+  const textHit = hitOf("unlisted-text-plugin")
+  assert.ok(serverHit && tuiHit && textHit)
+  assert.equal(serverHit.downloads, 900, "npm search carries monthly downloads")
+  assert.equal(serverHit.stars, 42, "npm search carries GitHub stars")
+  assert.equal(tuiHit.downloads, 100, "second hit keeps its downloads")
+  assert.equal(tuiHit.stars, 0, "no repository means no stars")
+  assert.equal(serverHit.version, "1.2.3", "npm search reports the latest version")
+  assert.equal(serverHit.repo, "https://github.com/acme/unlisted-server", "npm search normalizes the repository URL")
+  assert.equal(serverHit.tuiOnly, false, "npm search classifies a server-capable package")
+  assert.equal(serverHit.installed, false, "npm search reports not installed")
+  assert.equal(tuiHit.tuiOnly, true, "npm search classifies a TUI-only package")
+  assert.equal(tuiHit.description, "TUI only plugin", "npm search uses the package description")
+  assert.equal(textHit.description, "OpenCode plugin using plain host hooks", "plugin wording without an OpenCode dependency is accepted")
 
   // A regular package still installs into opencode.jsonc and must load in the server runtime.
   let started = await call("install", { name: "server-pkg" })

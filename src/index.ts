@@ -269,15 +269,22 @@ async function npmInfo(name: string): Promise<NpmMeta> {
         dependencies?: Record<string, unknown>
         peerDependencies?: Record<string, unknown>
         description?: unknown
+        keywords?: unknown
       }
       if (typeof body.version === "string") version = body.version
       repo = repoUrl(body.repository)
       tuiOnly = tuiOnlyExports(body.exports)
       const deps = Object.keys({ ...body.dependencies, ...body.peerDependencies })
       const ex = body.exports && typeof body.exports === "object" ? Object.keys(body.exports as object) : []
-      // A keyword alone does not make a package an OpenCode plugin; it must use the plugin API or export a plugin surface.
-      plugin = deps.includes("@opencode/plugin") || deps.includes("@opencode-ai/plugin") || ex.includes("./tui") || ex.includes("./gui-experimental")
       if (typeof body.description === "string") description = body.description
+      // Some server plugins rely only on host hooks and carry no OpenCode dependency or TUI export.
+      const words = `${name} ${description} ${Array.isArray(body.keywords) ? body.keywords.join(" ") : ""}`.toLowerCase()
+      plugin =
+        deps.includes("@opencode/plugin") ||
+        deps.includes("@opencode-ai/plugin") ||
+        ex.includes("./tui") ||
+        ex.includes("./gui-experimental") ||
+        /\bopencode[- ]plugin\b|\bplugin[- ]for[- ]opencode\b/.test(words)
     }
   } catch {}
   const next = { at: Date.now(), version, repo, tuiOnly, plugin, description }
@@ -782,7 +789,7 @@ export default Plugin.define({
     /** npm plugins the OpenDock catalog does not list; only packages that declare an OpenCode surface pass. */
     const npmSearch = async (input: { query: string; limit: number }) => {
       const query = input.query.trim()
-      const limit = Math.min(Math.max(Math.floor(input.limit) || 20, 1), 25)
+      const limit = Math.min(Math.max(Math.floor(input.limit) || 20, 1), 60)
       const known = new Set<string>()
       try {
         for (const entry of (await readCatalog()).items) known.add(entry.name)
@@ -821,7 +828,7 @@ export default Plugin.define({
         stars: number
       }> = []
       // Validate in batches: a keyword alone does not prove the package is an OpenCode plugin.
-      for (let i = 0; i < candidates.length && items.length < limit && i < 96; i += 10) {
+      for (let i = 0; i < candidates.length && items.length < limit; i += 10) {
         const batch = candidates.slice(i, i + 10)
         const checked = await Promise.all(
           batch.map(async (item) => {
