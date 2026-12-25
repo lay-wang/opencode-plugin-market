@@ -22,6 +22,8 @@ type Entry = {
   keywords: string
   tuiOnly: boolean
   installed: boolean
+  health?: string
+  pushedAt?: number
 }
 
 type NpmHit = {
@@ -31,10 +33,14 @@ type NpmHit = {
   repo: string | null
   tuiOnly: boolean
   installed: boolean
+  downloads?: number
+  stars?: number
 }
 
 type UpdateInfo = { name: string; current: string | null; latest: string | null; repo: string | null; pending: boolean }
 type Job = { state: string; ok: boolean; error: string | null; restart?: boolean }
+type Category = { id: string; label: string; labelZh: string; count: number }
+type SortField = "score" | "downloads" | "stars" | "recent"
 
 const systemLocale = (): string => {
   try {
@@ -84,6 +90,91 @@ const errorText = (error: unknown) => {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
+const compact = (value: number) =>
+  value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}m` : value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value)
+
+const relativeTime = (at?: number): string => {
+  if (!at) return ""
+  const days = Math.round((Date.now() - at) / 86_400_000)
+  const locale = language() === "en" ? "en" : language() === "zh" ? "zh-CN" : "zh-TW"
+  try {
+    const rtf = new Intl.RelativeTimeFormat(locale, { numeric: "auto" })
+    if (Math.abs(days) < 30) return rtf.format(-days, "day")
+    const months = Math.round(days / 30)
+    if (Math.abs(months) < 12) return rtf.format(-months, "month")
+    return rtf.format(-Math.round(days / 365), "year")
+  } catch {
+    return ""
+  }
+}
+
+const healthLabel = (health?: string) =>
+  health === "ok" ? T("healthy") : health === "warn" ? T("warn") : health === "danger" ? T("danger") : ""
+
+const categoryLabel = (entry: Entry) => (language() !== "en" ? entry.labelZh || entry.label : entry.label)
+
+/**
+ * How well the text itself matches, before popularity is considered. Fuzzy-only hits score 0 here and are added
+ * separately, so a short query like "git" cannot pull in half the catalog through loose subsequence matches.
+ */
+const relevance = (entry: Entry, query: string, tokens: string[]) => {
+  const name = entry.name.toLowerCase()
+  const title = entry.title.toLowerCase()
+  const keywords = entry.keywords.toLowerCase()
+  const desc = `${entry.description} ${entry.descriptionZh}`.toLowerCase()
+  if (name === query || title === query) return 24
+  if (title.startsWith(query) || name.startsWith(query)) return 20
+  if (title.includes(query) || name.includes(query)) return 16
+  if (tokens.length > 1 && tokens.every((token) => `${name} ${title} ${keywords}`.includes(token))) return 14
+  if (keywords.includes(query)) return 10
+  if (desc.includes(query)) return 6
+  if (tokens.length > 1 && tokens.every((token) => desc.includes(token))) return 4
+  return 0
+}
+
+/** Popularity and upkeep: what makes one of several similar plugins the better pick. */
+const quality = (entry: Entry) => {
+  let score = Math.log10((entry.downloads ?? 0) + 10) * 6 + Math.log10((entry.stars ?? 0) + 10) * 5
+  if (entry.health === "ok") score += 4
+  else if (entry.health === "danger") score -= 8
+  if (entry.pushedAt) {
+    const days = (Date.now() - entry.pushedAt) / 86_400_000
+    if (days <= 30) score += 4
+    else if (days <= 90) score += 2
+  }
+  if (entry.installed) score += 1
+  return score
+}
+
+/**
+ * Search results ordered by text match plus popularity/upkeep. Real substring matches come first; fuzzy matches
+ * only fill in when the text itself finds almost nothing (typos), and never for one- or two-letter Latin queries.
+ */
+const rankEntries = (list: Entry[], query: string): Entry[] => {
+  const q = query.trim().toLowerCase()
+  if (!q) return list
+  const tokens = q.split(/\s+/).filter(Boolean)
+  // Two-character CJK words are full words; only short Latin fragments match too much text to trust.
+  const shortLatin = /^[a-z0-9]+$/.test(q) && q.length <= 2
+  // Short Latin queries must start a word in the name/title: plain substring matching made `gi` match every `plugin`.
+  const shortWord = shortLatin ? new RegExp(`(^|[^a-z0-9])${q}`) : null
+  const scored = new Map<string, { entry: Entry; rel: number }>()
+  for (const entry of list) {
+    if (shortWord && !shortWord.test(entry.name.toLowerCase()) && !shortWord.test(entry.title.toLowerCase())) continue
+    const rel = relevance(entry, q, tokens)
+    if (rel > 0 && (!shortLatin || rel >= 16)) scored.set(entry.name, { entry, rel })
+  }
+  if (!shortLatin && scored.size < 2) {
+    for (const entry of search(list, query).slice(0, 10)) {
+      if (!scored.has(entry.name)) scored.set(entry.name, { entry, rel: 2 })
+    }
+  }
+  return [...scored.values()]
+    .map(({ entry, rel }) => ({ entry, score: rel + quality(entry) }))
+    .sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name))
+    .map((item) => item.entry)
+}
+
 export default {
   id: "plugin-market.tui",
   async setup(context: Context) {
@@ -92,6 +183,15 @@ export default {
 
     let entries: Entry[] | null = null
     let updates: UpdateInfo[] | null = null
+    let updatesAt = 0
+    let categories: Category[] = []
+    const UPDATES_TTL_MS = 5 * 60 * 1000
+    const filters: { category: string | null; health: string | null; minStars: number | null; sort: SortField } = {
+      category: null,
+      health: null,
+      minStars: null,
+      sort: "score",
+    }
 
     // Modal APIs replace the previous dialog, so a loading select stays on screen until the operation's next dialog opens.
     const loading = (title: string, message = T("cli.loading")) => {
@@ -123,29 +223,110 @@ export default {
       const result = (await rpc.market({
         query: "",
         installed: false,
-        category: null,
-        health: null,
+        category: filters.category,
+        health: filters.health,
         // Terminal UI compatibility: API v2/both and a surface the CLI can render, including TUI-only plugins.
         opencode: "tui",
         days: null,
-        minStars: null,
-        sort: "score",
+        minStars: filters.minStars,
+        sort: filters.sort,
         dir: "desc",
         hidden: [],
         only: null,
         offset: 0,
         limit: 5000,
         refresh,
-      })) as { items: Entry[] }
+      })) as { items: Entry[]; categories?: Category[] }
       entries = result.items
+      if (result.categories?.length) categories = result.categories
       updates = null
+      updatesAt = 0
       return entries
     }
 
+    const filterActive = () => filters.category !== null || filters.health !== null || filters.minStars !== null || filters.sort !== "score"
+    const filterCount = () =>
+      [filters.category, filters.health, filters.minStars, filters.sort !== "score" ? "sort" : null].filter((value) => value !== null).length
+    const sortLabel = (sort: SortField) =>
+      sort === "downloads" ? T("byDownloads") : sort === "stars" ? T("byStars") : sort === "recent" ? T("byRecent") : T("byScore")
+    const filterSummary = () => {
+      const parts: string[] = []
+      if (filters.category) {
+        const item = categories.find((entry) => entry.id === filters.category)
+        parts.push(item ? (language() !== "en" ? item.labelZh || item.label : item.label) : filters.category)
+      }
+      if (filters.health) parts.push(healthLabel(filters.health))
+      if (filters.minStars) parts.push(`${filters.minStars}+★`)
+      if (filters.sort !== "score") parts.push(sortLabel(filters.sort))
+      return parts.join(" · ")
+    }
+
+    const filtersFlow = async () => {
+      if (!categories.length) {
+        try {
+          await withLoading(T("filters"), () => loadEntries())
+        } catch (error) {
+          await notice(T("title"), errorText(error))
+          return
+        }
+      }
+      for (;;) {
+        const mark = (on: boolean) => (on ? "✓ " : "")
+        const options: Array<{ title: string; value: string; category?: string }> = []
+        options.push({ title: `${mark(filters.category === null)}${T("allCategories")}`, value: "category:", category: T("category") })
+        for (const item of categories) {
+          const label = language() !== "en" ? item.labelZh || item.label : item.label
+          options.push({
+            title: `${mark(filters.category === item.id)}${label} (${item.count})`,
+            value: `category:${item.id}`,
+            category: T("category"),
+          })
+        }
+        options.push({ title: `${mark(filters.health === null)}${T("any")}`, value: "health:", category: T("health") })
+        for (const [id, label] of [
+          ["ok", T("healthy")],
+          ["warn", T("warn")],
+          ["danger", T("danger")],
+        ] as const) {
+          options.push({ title: `${mark(filters.health === id)}${label}`, value: `health:${id}`, category: T("health") })
+        }
+        options.push({ title: `${mark(filters.minStars === null)}${T("any")}`, value: "stars:", category: T("starsTitle") })
+        for (const n of [10, 100, 1000]) {
+          options.push({ title: `${mark(filters.minStars === n)}${n}+`, value: `stars:${n}`, category: T("starsTitle") })
+        }
+        for (const id of ["score", "downloads", "stars", "recent"] as const) {
+          options.push({ title: `${mark(filters.sort === id)}${sortLabel(id)}`, value: `sort:${id}`, category: T("sortField") })
+        }
+        if (filterActive()) options.push({ title: T("clear"), value: "clear" })
+        options.push({ title: T("done"), value: "done" })
+        const summary = filterSummary()
+        const picked = await ui.dialog.select<string>({
+          title: summary ? `${T("filters")} · ${summary}` : T("filters"),
+          placeholder: T("cli.filtersHint"),
+          options,
+        })
+        if (!picked || picked === "done") return
+        if (picked === "clear") {
+          filters.category = null
+          filters.health = null
+          filters.minStars = null
+          filters.sort = "score"
+        } else {
+          const [key, value] = picked.split(":")
+          if (key === "category") filters.category = value || null
+          else if (key === "health") filters.health = value || null
+          else if (key === "stars") filters.minStars = value ? Number(value) : null
+          else if (key === "sort") filters.sort = (value || "score") as SortField
+        }
+        entries = null
+      }
+    }
+
     const loadUpdates = async (force = false): Promise<UpdateInfo[]> => {
-      if (!force && updates) return updates
+      if (!force && updates && Date.now() - updatesAt < UPDATES_TTL_MS) return updates
       const result = (await rpc.updates({})) as { items: UpdateInfo[] }
       updates = result.items
+      updatesAt = Date.now()
       return updates
     }
 
@@ -175,6 +356,7 @@ export default {
       if (!result.ok) return notice(T("title"), result.error || T("failed"))
       entries = null
       updates = null
+      updatesAt = 0
       const done =
         method === "install"
           ? result.restart
@@ -188,14 +370,31 @@ export default {
 
     const entrySummary = (entry: Entry) => {
       const text = language() !== "en" ? entry.descriptionZh || entry.description : entry.description
-      const tag = entry.tuiOnly ? ` · ${T("tuiOnly")}` : ""
       const name = entry.version ? `${entry.name}@${entry.version}` : entry.name
-      const meta = [entry.owner, entry.stars ? `★ ${entry.stars}` : ""].filter(Boolean).join(" · ")
-      return `${name}${meta ? ` · ${meta}` : ""}${tag} — ${clip(text, 90)}`
+      const meta = [
+        entry.downloads ? `↓${compact(entry.downloads)}` : "",
+        entry.stars ? `★${compact(entry.stars)}` : "",
+        relativeTime(entry.pushedAt),
+        healthLabel(entry.health),
+      ].filter(Boolean)
+      const tag = entry.tuiOnly ? ` · ${T("tuiOnly")}` : ""
+      return `${name}${meta.length ? ` · ${meta.join(" · ")}` : ""}${tag} — ${clip(text, 70)}`
+    }
+
+    const entryDetails = (entry: Entry) => {
+      const text = language() !== "en" ? entry.descriptionZh || entry.description : entry.description
+      return [
+        `${entry.name}${entry.version ? `@${entry.version}` : ""}`,
+        text,
+        "",
+        `${T("byDownloads")}: ${compact(entry.downloads)} · ${T("byStars")}: ${compact(entry.stars)}`,
+        `${T("health")}: ${healthLabel(entry.health) || "-"} · ${T("recent")}: ${relativeTime(entry.pushedAt) || "-"}`,
+        `${T("category")}: ${categoryLabel(entry) || "-"}${entry.tuiOnly ? ` · ${T("tuiOnly")}` : ""}`,
+      ].join("\n")
     }
 
     const pickEntry = async (list: Entry[], initial = ""): Promise<Entry | undefined> => {
-      const pool = initial ? search(list, initial) : list
+      const pool = initial ? rankEntries(list, initial) : list
       if (!pool.length) {
         await ui.dialog.alert({ title: T("title"), message: T("empty") })
         return undefined
@@ -206,70 +405,88 @@ export default {
         value: entry.name,
         description: entrySummary(entry),
       }))
+      const optionByName = new Map(options.map((option) => [option.value, option]))
       const picked = await ui.dialog.select<string>({
-        title: `${T("title")} (${pool.length})`,
+        title: `${T("title")} (${pool.length})${filterActive() ? ` · ${filterSummary()}` : ""}`,
         placeholder: T("cli.browseHint"),
         options,
-        search: (needle, current) => {
+        search: (needle) => {
           const query = needle.trim()
-          if (!query) return current
-          const rank = new Map(search(pool, query).map((entry, index): [string, number] => [entry.name, index]))
-          return current
-            .filter((option) => rank.has(option.value))
-            .sort((left, right) => rank.get(left.value)! - rank.get(right.value)!)
+          if (!query) return options
+          const ranked = rankEntries(pool, query)
+          return ranked.map((entry, index) => {
+            const option = optionByName.get(entry.name)!
+            return index === 0 ? { ...option, footer: T("cli.bestMatch") } : option
+          })
         },
       })
       return picked ? byName.get(picked) : undefined
     }
 
     const entryAction = async (entry: Entry) => {
-      const pendingUpdate = entry.installed
-        ? (await loadUpdates().catch(() => [])).find((item) => item.name === entry.name && item.pending)
-        : undefined
-      const actions: Array<{ title: string; value: string; description?: string }> = []
-      if (!entry.installed) actions.push({ title: T("install"), value: "install", description: `${entry.name}@${entry.version}` })
-      if (entry.installed) actions.push({ title: T("uninstall"), value: "uninstall", description: entry.name })
-      if (pendingUpdate?.latest) actions.push({ title: `${T("update")} → ${pendingUpdate.latest}`, value: "update" })
-      actions.push({ title: T("cli.back"), value: "back" })
-      const choice = await ui.dialog.select<string>({
-        title: `${entry.title} (${entry.name}@${entry.version})`,
-        placeholder: T("cli.action"),
-        options: actions,
-      })
-      if (choice === "install") {
-        if (await confirmInstall(entry.name, entry.version)) await runJob("install", entry.name, "cli.installing")
-      } else if (choice === "uninstall") {
-        const ok = await ui.dialog.confirm({
-          title: T("cli.uninstallTitle", { name: entry.name }),
-          message: T("cli.uninstallBody"),
-          label: { confirm: T("uninstall"), cancel: T("cancel") },
+      for (;;) {
+        const pendingUpdate = entry.installed
+          ? (await loadUpdates().catch(() => [])).find((item) => item.name === entry.name && item.pending)
+          : undefined
+        const actions: Array<{ title: string; value: string; description?: string }> = []
+        if (!entry.installed) actions.push({ title: T("install"), value: "install", description: `${entry.name}@${entry.version}` })
+        if (entry.installed) actions.push({ title: T("uninstall"), value: "uninstall", description: entry.name })
+        if (pendingUpdate?.latest) actions.push({ title: `${T("update")} → ${pendingUpdate.latest}`, value: "update" })
+        actions.push({ title: T("cli.details"), value: "details" })
+        actions.push({ title: T("cli.back"), value: "back" })
+        const choice = await ui.dialog.select<string>({
+          title: `${entry.title} (${entry.name}@${entry.version})`,
+          placeholder: T("cli.action"),
+          options: actions,
         })
-        if (!ok) return
-        const result = await withLoading(T("cli.uninstallTitle", { name: entry.name }), async () => {
-          try {
-            return (await rpc.uninstall({ name: entry.name })) as { ok: boolean; error: string | null }
-          } catch (error) {
-            return { ok: false, error: errorText(error) }
+        if (choice === "details") {
+          await notice(entry.title, entryDetails(entry))
+          continue
+        }
+        if (choice === "install") {
+          if (await confirmInstall(entry.name, entry.version)) await runJob("install", entry.name, "cli.installing")
+        } else if (choice === "uninstall") {
+          const ok = await ui.dialog.confirm({
+            title: T("cli.uninstallTitle", { name: entry.name }),
+            message: T("cli.uninstallBody"),
+            label: { confirm: T("uninstall"), cancel: T("cancel") },
+          })
+          if (!ok) continue
+          const result = await withLoading(T("cli.uninstallTitle", { name: entry.name }), async () => {
+            try {
+              return (await rpc.uninstall({ name: entry.name })) as { ok: boolean; error: string | null }
+            } catch (error) {
+              return { ok: false, error: errorText(error) }
+            }
+          })
+          if (!result.ok) {
+            await notice(T("title"), errorText(result.error ?? "") || T("failed"))
+            return
           }
-        })
-        if (!result.ok) return notice(T("title"), errorText(result.error ?? "") || T("failed"))
-        entries = null
-        updates = null
-        await notice(T("title"), T("cli.uninstalledOk", { name: entry.name }))
-      } else if (choice === "update" && pendingUpdate?.latest) {
-        const ok = await ui.dialog.confirm({
-          title: T("cli.updateTitle", { name: entry.name }),
-          message: `${entry.version} → ${pendingUpdate.latest}`,
-          label: { confirm: T("update"), cancel: T("cancel") },
-        })
-        if (ok) await runJob("update", entry.name, "cli.updating")
+          entries = null
+          updates = null
+          updatesAt = 0
+          await notice(T("title"), T("cli.uninstalledOk", { name: entry.name }))
+        } else if (choice === "update" && pendingUpdate?.latest) {
+          const ok = await ui.dialog.confirm({
+            title: T("cli.updateTitle", { name: entry.name }),
+            message: `${entry.version} → ${pendingUpdate.latest}`,
+            label: { confirm: T("update"), cancel: T("cancel") },
+          })
+          if (ok) await runJob("update", entry.name, "cli.updating")
+        }
+        return
       }
     }
 
     const browse = async (initial = "") => {
-      const list = await withLoading(T("cli.browse"), () => loadEntries())
-      const entry = await pickEntry(list, initial)
-      if (entry) await entryAction(entry)
+      let list = await withLoading(T("cli.browse"), () => loadEntries())
+      for (;;) {
+        const entry = await pickEntry(list, initial)
+        if (!entry) return
+        await entryAction(entry)
+        if (!entries) list = await withLoading(T("cli.browse"), () => loadEntries())
+      }
     }
 
     const installedFlow = async () => {
@@ -290,7 +507,7 @@ export default {
           limit: 5000,
           refresh: false,
         })) as { items: Entry[] }
-        const current = await loadUpdates(true)
+        const current = await loadUpdates()
         return { list, current }
       })
       const rows = [...list.items]
@@ -320,25 +537,43 @@ export default {
       if (!rows.length) return void (await ui.dialog.alert({ title: T("installedOnly"), message: T("empty") }))
       const latest = new Map(current.map((item): [string, string | null] => [item.name, item.current]))
       const pending = new Map(current.filter((item) => item.pending).map((item): [string, UpdateInfo] => [item.name, item]))
+      const options = rows.map((entry) => {
+        const update = pending.get(entry.name)
+        return {
+          title: `${entry.title} v${latest.get(entry.name) ?? entry.version}${update?.latest ? ` → ${update.latest}` : ""}`,
+          value: entry.name,
+          description: entrySummary(entry),
+        }
+      })
+      if (pending.size) {
+        options.unshift({
+          title: `${T("updateAll")} (${pending.size})`,
+          value: "__update_all",
+          description: T("updatesN", { n: pending.size }),
+        })
+      }
+      const optionByName = new Map(options.map((option) => [option.value, option]))
       const selected = await ui.dialog.select<string>({
-        title: `${T("installedOnly")} (${rows.length})`,
+        title: `${T("installedOnly")} (${rows.length})${pending.size ? ` · ${T("updatesN", { n: pending.size })}` : ""}`,
         placeholder: T("searchHint"),
-        options: rows.map((entry) => {
-          const update = pending.get(entry.name)
-          return {
-            title: `${entry.title} v${latest.get(entry.name) ?? entry.version}${update?.latest ? ` → ${update.latest}` : ""}`,
-            value: entry.name,
-            description: entrySummary(entry),
-          }
-        }),
-        search: (needle, options) => {
-          const query = needle.trim().toLowerCase()
+        options,
+        search: (needle) => {
+          const query = needle.trim()
           if (!query) return options
-          return options.filter(
-            (option) => option.value.toLowerCase().includes(query) || option.title.toLowerCase().includes(query),
-          )
+          const ranked = rankEntries(rows, query)
+          return ranked.map((entry) => optionByName.get(entry.name)!).filter(Boolean)
         },
       })
+      if (selected === "__update_all") {
+        const ok = await ui.dialog.confirm({
+          title: T("updateAll"),
+          message: T("updatesN", { n: pending.size }),
+          label: { confirm: T("updateAll"), cancel: T("cancel") },
+        })
+        if (!ok) return
+        for (const item of pending.values()) await runJob("update", item.name, "cli.updating")
+        return
+      }
       const entry = rows.find((row) => row.name === selected)
       if (entry) await entryAction(entry)
     }
@@ -346,23 +581,58 @@ export default {
     const searchNpmFlow = async () => {
       const query = await ui.dialog.prompt({ title: T("cli.searchNpm"), description: T("cli.npmPrompt"), placeholder: "memory" })
       if (query === undefined) return
+      const needle = query.trim()
+      if (!needle) return
+      // An exact package name is also a valid query: when npm search finds nothing (or misses it), offer a direct install.
+      const direct = validPackageName(needle)
+      // Only offer a direct install for a package-looking name, not an ordinary search word such as "nothing".
+      const looksLikePackage = direct && (/opencode/i.test(needle) || needle.startsWith("@"))
       const result = await withLoading(
         T("cli.searchNpm"),
-        async () => (await rpc.npmSearch({ query, limit: 20, offset: 0 })) as unknown as { items: NpmHit[] },
+        async () => (await rpc.npmSearch({ query: needle, limit: 20, offset: 0 })) as unknown as { items: NpmHit[] },
       )
-      if (!result.items.length) return void (await ui.dialog.alert({ title: T("cli.searchNpm"), message: T("cli.npmEmpty") }))
+      if (!result.items.length) {
+        if (!looksLikePackage) return void (await ui.dialog.alert({ title: T("cli.searchNpm"), message: T("cli.npmEmpty") }))
+        if (await confirmInstall(needle, null, true)) await runJob("install", needle, "cli.installing")
+        return
+      }
       const options = result.items.map((hit) => ({
         title: `${hit.name}${hit.version ? `@${hit.version}` : ""}${hit.installed ? " ✓" : ""}${hit.tuiOnly ? ` · ${T("tuiOnly")}` : ""}`,
         value: hit.name,
-        description: `${T("cli.npmSource")} ${clip(hit.description, 90)}`,
+        description: [
+          hit.downloads ? `↓${compact(hit.downloads)}` : "",
+          hit.stars ? `★${compact(hit.stars)}` : "",
+          T("cli.npmSource"),
+          clip(hit.description, 70),
+        ]
+          .filter(Boolean)
+          .join(" · "),
       }))
+      if (looksLikePackage && !result.items.some((hit) => hit.name === needle)) {
+        options.unshift({ title: T("cli.installExact", { name: needle }), value: "__direct__", description: T("cli.npmSource") })
+      }
       for (;;) {
         const picked = await ui.dialog.select<string>({
           title: `${T("cli.searchNpm")} (${result.items.length})`,
           placeholder: T("cli.browseHint"),
           options,
+          search: (needle, current) => {
+            const query = needle.trim().toLowerCase()
+            if (!query) return current
+            return current.filter(
+              (option) =>
+                option.value.toLowerCase().includes(query) ||
+                option.title.toLowerCase().includes(query) ||
+                (option.description ?? "").toLowerCase().includes(query),
+            )
+          },
         })
         if (!picked) return
+        if (picked === "__direct__") {
+          if (!(await confirmInstall(needle, null, true))) continue
+          await runJob("install", needle, "cli.installing")
+          return
+        }
         const hit = result.items.find((item) => item.name === picked)
         if (!hit) return
         // Cancelling or pressing Esc on confirmation goes back to these results, not to the main menu.
@@ -370,14 +640,6 @@ export default {
         await runJob("install", hit.name, "cli.installing")
         return
       }
-    }
-
-    const installByNameFlow = async () => {
-      const name = await ui.dialog.prompt({ title: T("cli.installByName"), description: T("cli.namePrompt"), placeholder: "opencode-foo" })
-      const value = name?.trim()
-      if (!value) return
-      if (!validPackageName(value)) return void (await ui.dialog.alert({ title: T("cli.installByName"), message: T("err.badName") }))
-      if (await confirmInstall(value, null, true)) await runJob("install", value, "cli.installing")
     }
 
     const open = async (input?: string) => {
@@ -391,13 +653,14 @@ export default {
         return
       }
       for (;;) {
+        const active = filterCount()
         const choice = await ui.dialog.select<string>({
           title: T("cli.title"),
           options: [
-            { title: T("cli.browse"), value: "browse" },
+            { title: filterActive() ? `${T("cli.browse")} · ${filterSummary()}` : T("cli.browse"), value: "browse" },
             { title: T("installedOnly"), value: "installed" },
+            { title: active ? `${T("filters")} (${active})` : T("filters"), value: "filters" },
             { title: T("cli.searchNpm"), value: "npm" },
-            { title: T("cli.installByName"), value: "name" },
             { title: T("refresh"), value: "refresh" },
           ],
         })
@@ -405,8 +668,8 @@ export default {
         try {
           if (choice === "browse") await browse()
           else if (choice === "installed") await installedFlow()
+          else if (choice === "filters") await filtersFlow()
           else if (choice === "npm") await searchNpmFlow()
-          else if (choice === "name") await installByNameFlow()
           else if (choice === "refresh") {
             const failure = await withLoading(T("refresh"), async () => {
               try {

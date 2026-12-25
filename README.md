@@ -40,10 +40,9 @@ Open **Settings › Plugin Market**. The catalog loads on first open and is cach
 
 The package also exposes a `./tui` part, picked up automatically by the OpenCode CLI when the package is in your `plugins`. In the terminal run `/market` (or pick **Plugin Market** in the command palette):
 
-- **Browse** TUI-compatible plugins: API v2/`both` with a `tui` surface, including terminal-only plugins the desktop filter hides. The list has the same fuzzy search as the desktop page.
-- **Installed & updates** shows the configured npm inventory: catalog entries plus installed packages OpenDock does not list (rendered as off-catalog cards, so plugins like `opencode-tavily` or `@cortexkit/opencode-magic-context` are visible and updatable). The tab badge counts installed packages; update availability is shown on the Update all button and on each affected card.
-- **Search npm (unlisted)** looks at npm packages OpenDock has not listed, keeps only packages that declare an OpenCode plugin surface, and lets you install one after the same confirmation.
-- **Install by package name** installs any npm plugin directly, catalogued or not.
+- **Browse** TUI-compatible plugins: API v2/`both` with a `tui` surface, including terminal-only plugins the desktop filter hides. Search ranks text relevance with popularity and upkeep, marks the best match, and offers a Details entry with the full description, stats, health and category. Filters cover category, health, minimum stars and sort order.
+- **Installed & updates** shows the configured npm inventory: catalog entries plus installed packages OpenDock does not list. Update all updates every pending plugin after one confirmation; each entry can also be updated, inspected or uninstalled on its own.
+- **Search npm (unlisted)** looks at npm packages OpenDock has not listed, keeps only packages that declare an OpenCode plugin surface, shows downloads and stars, and can filter results in place. A package-looking query (for example `opencode-foo` or `@scope/name`) can install that exact package directly when it is not among the results.
 - **Refresh** bypasses the 12-hour catalog cache.
 
 Terminal-only plugins (a package whose `exports` has only `./tui`) are written to `cli.json` rather than `opencode.jsonc`, because OpenCode's server never loads them. They take effect the next time the terminal UI starts. Plugins with a server part still go to `opencode.jsonc` and are verified in the running server.
