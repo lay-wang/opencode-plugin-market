@@ -74,40 +74,28 @@ function registerMarket(ctx, shared) {
   const loadPreviews = async (rows) => {
     clearPreviews()
     const names = [...new Set(rows.map((entry) => entry.name))].slice(0, 20)
-    if (!Images || !names.length) {
-      if (names.length) changed.Fire()
-      return
-    }
+    if (!Images || !names.length) return
     const seq = previewSeq
-    // Small batches: the first cards' screenshots appear as soon as their one README resolves, and a slow card
-    // does not hold up the rest of the page.
-    for (let start = 0; start < names.length; start += 3) {
-      const batch = names.slice(start, start + 3)
-      try {
-        const result = await rpc(Server, "previews", { names: batch })
-        if (seq !== previewSeq) return
-        let touched = false
-        for (const item of result.items || []) {
-          const images = Array.isArray(item?.images)
-            ? item.images.filter((src) => typeof src === "string" && /^https:\/\//i.test(src)).slice(0, 6)
-            : []
-          if (!images.length) continue
-          previewShots.set(item.name, images)
-          const ids = []
-          for (const src of images.slice(0, CARD_SHOTS)) {
-            try {
-              const id = Images.Load(src, { maxSize: 360 })
-              if (id) ids.push(id)
-            } catch {}
-          }
-          if (ids.length) {
-            previewIds.set(item.name, ids)
-            touched = true
-          }
+    // Resolve every card's preview set before the list is shown, so cards keep one stable layout while images load.
+    try {
+      const result = await rpc(Server, "previews", { names })
+      if (seq !== previewSeq) return
+      for (const item of result.items || []) {
+        const images = Array.isArray(item?.images)
+          ? item.images.filter((src) => typeof src === "string" && /^https:\/\//i.test(src)).slice(0, 6)
+          : []
+        if (!images.length) continue
+        previewShots.set(item.name, images)
+        const ids = []
+        for (const src of images.slice(0, CARD_SHOTS)) {
+          try {
+            const id = Images.Load(src, { maxSize: 360 })
+            if (id) ids.push(id)
+          } catch {}
         }
-        if (touched) changed.Fire()
-      } catch {}
-    }
+        if (ids.length) previewIds.set(item.name, ids)
+      }
+    } catch {}
   }
   const previewVersion = () => {
     if (!Images || !previewIds.size) return "previews:none"
@@ -119,7 +107,27 @@ function registerMarket(ctx, shared) {
   const previewBlock = (entry) => {
     const ids = previewIds.get(entry.name) || []
     const tiles = ids.flatMap((id, index) => {
-      if (imageStatus(id) !== "loaded") return []
+      const status = imageStatus(id)
+      if (status === "failed") return []
+      if (status !== "loaded") {
+        return [
+          ui.box(
+            {
+              key: `preview-loading-${entry.name}-${index}`,
+              w: CARD_SHOT_W,
+              h: CARD_SHOT_H,
+              shrink: false,
+              align: "center",
+              justify: "center",
+              radius: 8,
+              border: "border-weak",
+              borderWidth: 1,
+              fill: "surface-1",
+            },
+            [ui.loader({})],
+          ),
+        ]
+      }
       return [
         ui.box(
           {
@@ -314,7 +322,8 @@ function registerMarket(ctx, shared) {
       state.total = next.total
       state.at = next.at
       state.loadError = null
-      void loadPreviews(next.items)
+      await loadPreviews(next.items)
+      if (mine !== loadSeq) return
     } catch (error) {
       if (mine === loadSeq) showLoadError(error)
     } finally {
@@ -358,7 +367,8 @@ function registerMarket(ctx, shared) {
       state.npm.hits = next.items
       state.npm.total = total
       state.npm.searched = true
-      void loadPreviews(next.items)
+      await loadPreviews(next.items)
+      if (mine !== loadSeq) return
     } catch (error) {
       if (mine === loadSeq) state.npm.error = errorText(messageOf(error), T)
     } finally {
@@ -388,7 +398,7 @@ function registerMarket(ctx, shared) {
       if (job.state === "done") return { ok: job.ok, error: job.error }
       if (job.state === "missing") return { ok: false, error: job.error || "err.noJob" }
       if (Date.now() >= deadline) return { ok: false, error: "err.jobTimeout" }
-      await new Promise((resolve) => setTimeout(resolve, 1500))
+      await new Promise((resolve) => setTimeout(() => resolve(undefined), 1500))
     }
   }
 
@@ -891,10 +901,18 @@ function registerMarket(ctx, shared) {
               ),
           },
           [
-            ui.row({ gap: 6, align: "center", wrap: true }, [
-              ui.text(offCatalog ? entry.name : entry.title, { size: 14, weight: "semibold", color: "text-strong" }),
-              entry.version ? ui.text(`v${entry.version}`, { size: 11, color: "text-weaker" }) : null,
-              entry.installed ? ui.text(`✓ ${T("installedBadge")}`, { size: 11, color: "status-success" }) : null,
+            ui.row({ gap: 6, align: "center", w: "full" }, [
+              ui.text(offCatalog ? entry.name : entry.title, {
+                size: 14,
+                weight: "semibold",
+                color: "text-strong",
+                noWrap: true,
+                truncate: true,
+                shrink: true,
+                minW: 0,
+              }),
+              entry.version ? ui.text(`v${entry.version}`, { size: 11, color: "text-weaker", noWrap: true }) : null,
+              entry.installed ? ui.text(`✓ ${T("installedBadge")}`, { size: 11, color: "status-success", noWrap: true }) : null,
             ]),
           ],
         ),
@@ -974,10 +992,18 @@ function registerMarket(ctx, shared) {
             onPress: () => System.OpenExternal(`https://www.npmjs.com/package/${hit.name}`),
           },
           [
-            ui.row({ gap: 6, align: "center", wrap: true }, [
-              ui.text(hit.name, { size: 14, weight: "semibold", color: "text-strong", noWrap: true, truncate: true }),
-              hit.version ? ui.text(`v${hit.version}`, { size: 11, color: "text-weaker" }) : null,
-              hit.installed ? ui.text(`✓ ${T("installedBadge")}`, { size: 11, color: "status-success" }) : null,
+            ui.row({ gap: 6, align: "center", w: "full" }, [
+              ui.text(hit.name, {
+                size: 14,
+                weight: "semibold",
+                color: "text-strong",
+                noWrap: true,
+                truncate: true,
+                shrink: true,
+                minW: 0,
+              }),
+              hit.version ? ui.text(`v${hit.version}`, { size: 11, color: "text-weaker", noWrap: true }) : null,
+              hit.installed ? ui.text(`✓ ${T("installedBadge")}`, { size: 11, color: "status-success", noWrap: true }) : null,
             ]),
           ],
         ),

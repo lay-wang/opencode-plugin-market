@@ -49,6 +49,8 @@ export function cacheSlot(name: string): { dir: string; prefix: string } {
 
 /** Package names identify plugins exactly; `opencode-foo` and `foo` are different packages. */
 export const samePackage = (a: string, b: string) => a === b
+/** A bare npm package name (optionally scoped), without a version or CLI prefix. */
+export const validPackageName = (name: string) => /^(@[\w.-]+\/)?[\w.-]+$/.test(name)
 
 /** A spec that does not come from the npm registry: a directory, a tarball, or a git URL. */
 export const localSpec = (spec: string) => /^(\.|\/|~|file:|git\+|git:|github:|https?:)/.test(spec)

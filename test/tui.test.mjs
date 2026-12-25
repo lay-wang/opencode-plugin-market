@@ -41,6 +41,7 @@ const calls = []
 const layers = []
 const toasts = []
 const alerts = []
+const loadings = []
 const selects = []
 const confirms = []
 const prompts = []
@@ -60,6 +61,7 @@ const resetDialogs = () => {
   prompts.length = 0
   toasts.length = 0
   alerts.length = 0
+  loadings.length = 0
 }
 
 const ctx = {
@@ -74,6 +76,10 @@ const ctx = {
     toast: { show: (options) => toasts.push(options) },
     dialog: {
       select: async (options) => {
+        if (options.options.length === 1 && options.options[0].value === "__loading") {
+          loadings.push(options)
+          return new Promise(() => {})
+        }
         selects.push(options)
         if (!selectQueue.length) throw new Error(`unexpected select dialog: ${options.title}`)
         return selectQueue.shift()
@@ -165,20 +171,20 @@ const runCommand = async (input) => {
     globalThis.setTimeout = realSetTimeout
   }
 }
-const lastToast = () => toasts.at(-1)
+const lastAlert = () => alerts.at(-1)
 const callsOf = (method) => calls.filter((call) => call.method === method)
 
 // 1) Browse the TUI catalog, search inside the dialog, install a TUI-only plugin.
 resetDialogs()
 calls.length = 0
-selectQueue = ["browse", "opencode-tui", "install", undefined]
-confirmQueue = [true]
+selectQueue = ["browse", "opencode-tui", "install", "confirm", undefined]
 jobPlans = { "opencode-tui": [{ state: "running", ok: false, error: null }, { state: "done", ok: true, error: null, restart: true }] }
 await runCommand()
 const marketCall = callsOf("market").at(-1)
 assert.equal(marketCall.input.opencode, "tui", "browse asks for TUI-compatible plugins")
 assert.equal(marketCall.input.limit, 5000, "browse fetches the whole TUI list")
 assert.equal(selects[0].options.length, 5, "menu has browse, installed, npm search, by-name install and refresh")
+assert.ok(loadings.some((dialog) => dialog.title === zh["cli.browse"]), "browse shows a loading dialog while the catalog loads")
 const listDialog = selects[1]
 assert.match(listDialog.title, /\(2\)/, "browse dialog shows the TUI result count")
 const mixedOption = listDialog.options.find((option) => option.value === "opencode-mixed")
@@ -189,13 +195,16 @@ const searched = listDialog.search("opencode-mixed", listDialog.options)
 assert.equal(searched[0].value, "opencode-mixed", "dialog search ranks by the shared fuzzy search")
 const actionDialog = selects[2]
 assert.deepEqual(actionDialog.options.map((option) => option.value), ["install", "back"], "uninstalled entry offers install and back")
-assert.equal(confirms.length, 1, "install asks for confirmation")
-assert.match(confirms[0].message, /opencode-tui/, "confirmation names the package")
-assert.ok(confirms[0].message.includes(zh["confirmBody"]), "confirmation carries the trust warning")
+assert.equal(confirms.length, 0, "install confirmation no longer uses the confirm dialog whose default button installs")
+const confirmDialog = selects[3]
+assert.equal(confirmDialog.title, zh["confirmTitle"])
+assert.deepEqual(confirmDialog.options.map((option) => option.value), ["cancel", "confirm"], "Cancel is the first (default) option")
+assert.match(confirmDialog.options[1].description, /opencode-tui@1\.0\.0/, "confirmation names the package and version")
+assert.ok(confirmDialog.options[1].description.includes(zh["cli.confirmRisk"]), "confirmation carries the risk warning")
 assert.deepEqual(callsOf("install").map((call) => call.input), [{ name: "opencode-tui" }], "install RPC called with the package name")
 assert.equal(callsOf("job").length, 2, "install job is polled until it settles")
-assert.equal(lastToast().message, zh["cli.tuiRestart"].replace("{{name}}", "opencode-tui"), "TUI-only install tells the user to restart")
-assert.equal(lastToast().variant, "success")
+assert.equal(lastAlert().message, zh["cli.tuiRestart"].replace("{{name}}", "opencode-tui"), "TUI-only install tells the user to restart")
+assert.equal(lastAlert().title, zh["title"])
 assert.equal(selectQueue.length, 0, "the menu loop ended after Esc")
 console.log("tui: browse + install ok")
 
@@ -216,7 +225,7 @@ assert.ok(synthetic.title.includes("v1.0.0") && synthetic.title.includes("→ 1.
 const updateActions = selects[2].options.filter((option) => option.value === "update")
 assert.equal(updateActions.length, 1, "pending update is offered as an action")
 assert.deepEqual(callsOf("update").map((call) => call.input), [{ name: "opencode-mixed" }], "update RPC called")
-assert.equal(lastToast().message, zh["cli.updatedOk"].replace("{{name}}", "opencode-mixed"))
+assert.equal(lastAlert().message, zh["cli.updatedOk"].replace("{{name}}", "opencode-mixed"))
 console.log("tui: installed + update ok")
 
 // 3) Uninstall asks first and removes the plugin.
@@ -228,15 +237,14 @@ await runCommand()
 assert.equal(confirms[0].title, zh["cli.uninstallTitle"].replace("{{name}}", "opencode-mixed"))
 assert.equal(confirms[0].message, zh["cli.uninstallBody"])
 assert.deepEqual(callsOf("uninstall").map((call) => call.input), [{ name: "opencode-mixed" }], "uninstall RPC called")
-assert.equal(lastToast().message, zh["cli.uninstalledOk"].replace("{{name}}", "opencode-mixed"))
+assert.equal(lastAlert().message, zh["cli.uninstalledOk"].replace("{{name}}", "opencode-mixed"))
 console.log("tui: uninstall ok")
 
 // 4) Search npm for plugins OpenDock has not listed, then install one.
 resetDialogs()
 calls.length = 0
-selectQueue = ["npm", "unlisted-tui", undefined]
+selectQueue = ["npm", "unlisted-tui", "confirm", undefined]
 promptQueue = ["memory"]
-confirmQueue = [true]
 npmHits = [
   { name: "unlisted-tui", version: "2.0.0", description: "TUI only plugin", repo: null, tuiOnly: true, installed: false },
 ]
@@ -244,13 +252,33 @@ jobPlans = { "unlisted-tui": [{ state: "running", ok: false, error: null }, { st
 await runCommand()
 assert.equal(prompts[0].title, zh["cli.searchNpm"])
 assert.deepEqual(callsOf("npmSearch").map((call) => call.input), [{ query: "memory", limit: 20, offset: 0 }], "npm search RPC called")
+assert.ok(loadings.some((dialog) => dialog.title === zh["cli.searchNpm"]), "npm search shows a loading dialog while waiting on npm")
 const npmOptions = selects[1].options
 assert.equal(npmOptions[0].title, "unlisted-tui@2.0.0 · 仅 TUI", "unlisted hit shows version and CLI-only tag")
 assert.ok(npmOptions[0].description.includes(zh["cli.npmSource"]), "unlisted hit is marked as not reviewed")
-assert.ok(confirms[0].message.includes(zh["cli.npmSource"]), "confirmation repeats the unlisted warning")
+const npmConfirm = selects[2]
+assert.equal(npmConfirm.title, zh["confirmTitle"])
+assert.deepEqual(npmConfirm.options.map((option) => option.value), ["cancel", "confirm"], "install confirmation defaults to Cancel")
+assert.ok(npmConfirm.options[1].description.includes(zh["cli.npmSource"]), "confirmation repeats the unlisted warning")
+assert.ok(npmConfirm.options[1].description.includes(zh["cli.confirmRisk"]), "confirmation repeats the risk warning")
 assert.deepEqual(callsOf("install").map((call) => call.input), [{ name: "unlisted-tui" }], "unlisted plugin installs by name")
-assert.equal(lastToast().message, zh["cli.tuiRestart"].replace("{{name}}", "unlisted-tui"))
+assert.equal(lastAlert().message, zh["cli.tuiRestart"].replace("{{name}}", "unlisted-tui"))
 console.log("tui: npm search + install ok")
+
+// 4b) Esc (or Cancel) on the install confirmation returns to the same npm results list, not the main menu.
+resetDialogs()
+calls.length = 0
+selectQueue = ["npm", "unlisted-tui", undefined, undefined, undefined]
+promptQueue = ["memory"]
+await runCommand()
+assert.equal(selects[0].title, zh["cli.title"])
+assert.match(selects[1].title, /\(1\)/, "first dialog is the npm result list")
+assert.equal(selects[2].title, zh["confirmTitle"], "second dialog is the install confirmation")
+assert.match(selects[3].title, /\(1\)/, "Esc on confirmation reopens the npm result list")
+assert.equal(selects[3].options[0].value, "unlisted-tui")
+assert.equal(selects[4].title, zh["cli.title"], "Esc on the result list then returns to the main menu")
+assert.equal(callsOf("install").length, 0, "cancelling never starts an install")
+console.log("tui: confirmation cancel returns to npm results")
 
 // 5) Empty npm results alert instead of opening an empty list.
 resetDialogs()
@@ -261,7 +289,7 @@ await runCommand()
 assert.equal(alerts.at(-1).message, zh["cli.npmEmpty"], "empty npm search explains itself")
 console.log("tui: empty npm search ok")
 
-// 6) Failed npm search surfaces the translated error and returns to the menu.
+// 6) Failed npm search surfaces the translated error in an alert instead of a dimmed toast.
 resetDialogs()
 selectQueue = ["npm", undefined]
 promptQueue = ["boom"]
@@ -271,31 +299,44 @@ rpc.npmSearch = async () => {
 }
 await runCommand()
 rpc.npmSearch = originalNpmSearch
-assert.equal(lastToast().variant, "error")
-assert.match(lastToast().message, /^npm 搜索失败： HTTP 500$/, "server error key is translated with its detail")
+assert.equal(lastAlert().title, zh["title"])
+assert.match(lastAlert().message, /^npm 搜索失败： HTTP 500$/, "server error key is translated with its detail")
 console.log("tui: npm search error ok")
 
 // 7) Install an arbitrary npm package by name.
 resetDialogs()
 calls.length = 0
-selectQueue = ["name", undefined]
+selectQueue = ["name", "confirm", undefined]
 promptQueue = ["opencode-custom"]
-confirmQueue = [true]
 jobPlans = { "opencode-custom": [{ state: "done", ok: true, error: null }] }
 await runCommand()
 assert.equal(prompts[0].title, zh["cli.installByName"])
-assert.ok(confirms[0].message.includes("opencode-custom") && confirms[0].message.includes(zh["cli.npmSource"]))
+const byNameConfirm = selects[1]
+assert.equal(byNameConfirm.title, zh["confirmTitle"])
+assert.ok(byNameConfirm.options[1].description.includes("opencode-custom") && byNameConfirm.options[1].description.includes(zh["cli.npmSource"]))
 assert.deepEqual(callsOf("install").map((call) => call.input), [{ name: "opencode-custom" }], "by-name install calls install RPC")
-assert.equal(lastToast().message, zh["cli.installedOk"].replace("{{name}}", "opencode-custom"))
+assert.equal(lastAlert().message, zh["cli.installedOk"].replace("{{name}}", "opencode-custom"))
 console.log("tui: install by name ok")
 
-// 8) Refresh bypasses the server cache.
+// 7b) Invalid package names are rejected before any confirmation or install.
+resetDialogs()
+calls.length = 0
+selectQueue = ["name", undefined]
+promptQueue = ["???"]
+await runCommand()
+assert.equal(lastAlert().message, zh["err.badName"], "invalid package name reports the format error")
+assert.equal(selects.length, 2, "invalid name never opens an install confirmation (main menu + return menu)")
+assert.equal(callsOf("install").length, 0, "invalid name never calls install")
+console.log("tui: invalid package name rejected")
+
+// 8) Refresh bypasses the server cache, shows a loading dialog, and reports success in an alert.
 resetDialogs()
 calls.length = 0
 selectQueue = ["refresh", undefined]
 await runCommand()
 assert.equal(callsOf("market").at(-1).input.refresh, true, "refresh passes refresh: true")
-assert.equal(lastToast().message, zh["cli.refreshDone"], "refresh reports completion")
+assert.ok(loadings.some((dialog) => dialog.title === zh["refresh"]), "refresh shows a loading dialog while the catalog refreshes")
+assert.equal(lastAlert().message, zh["cli.refreshDone"], "refresh reports completion in a visible alert")
 console.log("tui: refresh ok")
 
 // 9) /market with an argument opens the filtered list directly and skips the menu.

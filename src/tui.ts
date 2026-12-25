@@ -1,7 +1,7 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import fs from "node:fs"
 import { Market } from "./rpc.ts"
-import { search } from "./logic.ts"
+import { search, validPackageName } from "./logic.ts"
 
 const JOB_WAIT_MS = 11 * 60 * 1000
 const POLL_MS = 1500
@@ -93,8 +93,30 @@ export default {
     let entries: Entry[] | null = null
     let updates: UpdateInfo[] | null = null
 
-    const toast = (message: string, variant: "info" | "success" | "warning" | "error" = "info") =>
-      ui.toast.show({ title: T("title"), message, variant })
+    // Modal APIs replace the previous dialog, so a loading select stays on screen until the operation's next dialog opens.
+    const loading = (title: string, message = T("cli.loading")) => {
+      void ui.dialog.select({ title, placeholder: " ", options: [{ title: message, value: "__loading" }] }).catch(() => {})
+    }
+    const withLoading = async <T>(title: string, task: () => Promise<T>): Promise<T> => {
+      loading(title)
+      return await task()
+    }
+    const notice = (title: string, message: string) => ui.dialog.alert({ title, message })
+
+    // Native confirm focuses its confirm button, so installs ask through a select whose first option is Cancel.
+    const confirmInstall = async (name: string, version: string | null, unlisted = false) => {
+      const label = version ? `${name}@${version}` : name
+      const risk = `${unlisted ? `${T("cli.npmSource")} ` : ""}${T("cli.confirmRisk")}`
+      const picked = await ui.dialog.select<string>({
+        title: T("confirmTitle"),
+        placeholder: T("cli.confirmHint"),
+        options: [
+          { title: T("cancel"), value: "cancel", description: T("cli.back") },
+          { title: T("confirmOk"), value: "confirm", description: `${label} · ${risk}` },
+        ],
+      })
+      return picked === "confirm"
+    }
 
     const loadEntries = async (refresh = false): Promise<Entry[]> => {
       if (!refresh && entries) return entries
@@ -138,29 +160,30 @@ export default {
     }
 
     const runJob = async (method: "install" | "update", name: string, verb: string) => {
-      toast(T(verb, { name }), "info")
-      try {
-        const started = (await (method === "install" ? rpc.install({ name }) : rpc.update({ name }))) as {
-          ok: boolean
-          error: string | null
+      const result = await withLoading(T(verb, { name }), async () => {
+        try {
+          const started = (await (method === "install" ? rpc.install({ name }) : rpc.update({ name }))) as {
+            ok: boolean
+            error: string | null
+          }
+          if (!started.ok) return { ok: false, error: errorText(started.error ?? "") || T("failed"), restart: false }
+          return await waitJob(name)
+        } catch (error) {
+          return { ok: false, error: errorText(error), restart: false }
         }
-        if (!started.ok) return toast(errorText(started.error ?? "") || T("failed"), "error")
-        const job = await waitJob(name)
-        if (!job.ok) return toast(errorText(job.error ?? "") || T("failed"), "error")
-        entries = null
-        updates = null
-        const done =
-          method === "install"
-            ? job.restart
-              ? "cli.tuiRestart"
-              : "cli.installedOk"
-            : job.restart
-              ? "cli.updatedRestart"
-              : "cli.updatedOk"
-        toast(T(done, { name }), "success")
-      } catch (error) {
-        toast(errorText(error), "error")
-      }
+      })
+      if (!result.ok) return notice(T("title"), result.error || T("failed"))
+      entries = null
+      updates = null
+      const done =
+        method === "install"
+          ? result.restart
+            ? "cli.tuiRestart"
+            : "cli.installedOk"
+          : result.restart
+            ? "cli.updatedRestart"
+            : "cli.updatedOk"
+      await notice(T("title"), T(done, { name }))
     }
 
     const entrySummary = (entry: Entry) => {
@@ -214,12 +237,7 @@ export default {
         options: actions,
       })
       if (choice === "install") {
-        const ok = await ui.dialog.confirm({
-          title: T("confirmTitle"),
-          message: `${entry.name}@${entry.version}\n\n${T("confirmBody")}`,
-          label: { confirm: T("confirmOk"), cancel: T("cancel") },
-        })
-        if (ok) await runJob("install", entry.name, "cli.installing")
+        if (await confirmInstall(entry.name, entry.version)) await runJob("install", entry.name, "cli.installing")
       } else if (choice === "uninstall") {
         const ok = await ui.dialog.confirm({
           title: T("cli.uninstallTitle", { name: entry.name }),
@@ -227,15 +245,17 @@ export default {
           label: { confirm: T("uninstall"), cancel: T("cancel") },
         })
         if (!ok) return
-        try {
-          const result = (await rpc.uninstall({ name: entry.name })) as { ok: boolean; error: string | null }
-          if (!result.ok) return toast(errorText(result.error ?? "") || T("failed"), "error")
-          entries = null
-          updates = null
-          toast(T("cli.uninstalledOk", { name: entry.name }), "success")
-        } catch (error) {
-          toast(errorText(error), "error")
-        }
+        const result = await withLoading(T("cli.uninstallTitle", { name: entry.name }), async () => {
+          try {
+            return (await rpc.uninstall({ name: entry.name })) as { ok: boolean; error: string | null }
+          } catch (error) {
+            return { ok: false, error: errorText(error) }
+          }
+        })
+        if (!result.ok) return notice(T("title"), errorText(result.error ?? "") || T("failed"))
+        entries = null
+        updates = null
+        await notice(T("title"), T("cli.uninstalledOk", { name: entry.name }))
       } else if (choice === "update" && pendingUpdate?.latest) {
         const ok = await ui.dialog.confirm({
           title: T("cli.updateTitle", { name: entry.name }),
@@ -247,29 +267,32 @@ export default {
     }
 
     const browse = async (initial = "") => {
-      const list = await loadEntries()
+      const list = await withLoading(T("cli.browse"), () => loadEntries())
       const entry = await pickEntry(list, initial)
       if (entry) await entryAction(entry)
     }
 
     const installedFlow = async () => {
-      const list = (await rpc.market({
-        query: "",
-        installed: true,
-        category: null,
-        health: null,
-        opencode: null,
-        days: null,
-        minStars: null,
-        sort: "score",
-        dir: "desc",
-        hidden: [],
-        only: null,
-        offset: 0,
-        limit: 5000,
-        refresh: false,
-      })) as { items: Entry[] }
-      const current = await loadUpdates(true)
+      const { list, current } = await withLoading(T("installedOnly"), async () => {
+        const list = (await rpc.market({
+          query: "",
+          installed: true,
+          category: null,
+          health: null,
+          opencode: null,
+          days: null,
+          minStars: null,
+          sort: "score",
+          dir: "desc",
+          hidden: [],
+          only: null,
+          offset: 0,
+          limit: 5000,
+          refresh: false,
+        })) as { items: Entry[] }
+        const current = await loadUpdates(true)
+        return { list, current }
+      })
       const rows = [...list.items]
       const seen = new Set(rows.map((entry) => entry.name))
       // Plugins installed by npm search or by package name are not in the catalog; still let them update/uninstall here.
@@ -323,38 +346,38 @@ export default {
     const searchNpmFlow = async () => {
       const query = await ui.dialog.prompt({ title: T("cli.searchNpm"), description: T("cli.npmPrompt"), placeholder: "memory" })
       if (query === undefined) return
-      const result = (await rpc.npmSearch({ query, limit: 20, offset: 0 })) as unknown as { items: NpmHit[] }
+      const result = await withLoading(
+        T("cli.searchNpm"),
+        async () => (await rpc.npmSearch({ query, limit: 20, offset: 0 })) as unknown as { items: NpmHit[] },
+      )
       if (!result.items.length) return void (await ui.dialog.alert({ title: T("cli.searchNpm"), message: T("cli.npmEmpty") }))
       const options = result.items.map((hit) => ({
         title: `${hit.name}${hit.version ? `@${hit.version}` : ""}${hit.installed ? " ✓" : ""}${hit.tuiOnly ? ` · ${T("tuiOnly")}` : ""}`,
         value: hit.name,
         description: `${T("cli.npmSource")} ${clip(hit.description, 90)}`,
       }))
-      const picked = await ui.dialog.select<string>({
-        title: `${T("cli.searchNpm")} (${result.items.length})`,
-        placeholder: T("cli.browseHint"),
-        options,
-      })
-      const hit = result.items.find((item) => item.name === picked)
-      if (!hit) return
-      const ok = await ui.dialog.confirm({
-        title: T("confirmTitle"),
-        message: `${hit.name}${hit.version ? `@${hit.version}` : ""}\n\n${T("cli.npmSource")}\n\n${T("confirmBody")}`,
-        label: { confirm: T("confirmOk"), cancel: T("cancel") },
-      })
-      if (ok) await runJob("install", hit.name, "cli.installing")
+      for (;;) {
+        const picked = await ui.dialog.select<string>({
+          title: `${T("cli.searchNpm")} (${result.items.length})`,
+          placeholder: T("cli.browseHint"),
+          options,
+        })
+        if (!picked) return
+        const hit = result.items.find((item) => item.name === picked)
+        if (!hit) return
+        // Cancelling or pressing Esc on confirmation goes back to these results, not to the main menu.
+        if (!(await confirmInstall(hit.name, hit.version, true))) continue
+        await runJob("install", hit.name, "cli.installing")
+        return
+      }
     }
 
     const installByNameFlow = async () => {
       const name = await ui.dialog.prompt({ title: T("cli.installByName"), description: T("cli.namePrompt"), placeholder: "opencode-foo" })
       const value = name?.trim()
       if (!value) return
-      const ok = await ui.dialog.confirm({
-        title: T("confirmTitle"),
-        message: `${value}\n\n${T("cli.npmSource")}\n\n${T("confirmBody")}`,
-        label: { confirm: T("confirmOk"), cancel: T("cancel") },
-      })
-      if (ok) await runJob("install", value, "cli.installing")
+      if (!validPackageName(value)) return void (await ui.dialog.alert({ title: T("cli.installByName"), message: T("err.badName") }))
+      if (await confirmInstall(value, null, true)) await runJob("install", value, "cli.installing")
     }
 
     const open = async (input?: string) => {
@@ -363,7 +386,7 @@ export default {
         try {
           await browse(initial)
         } catch (error) {
-          toast(errorText(error), "error")
+          await notice(T("title"), errorText(error))
         }
         return
       }
@@ -385,12 +408,19 @@ export default {
           else if (choice === "npm") await searchNpmFlow()
           else if (choice === "name") await installByNameFlow()
           else if (choice === "refresh") {
-            await loadEntries(true)
-            await loadUpdates(true)
-            toast(T("cli.refreshDone"), "success")
+            const failure = await withLoading(T("refresh"), async () => {
+              try {
+                await loadEntries(true)
+                await loadUpdates(true)
+                return null
+              } catch (error) {
+                return errorText(error)
+              }
+            })
+            await notice(T("title"), failure ?? T("cli.refreshDone"))
           }
         } catch (error) {
-          toast(errorText(error), "error")
+          await notice(T("title"), errorText(error))
         }
       }
     }

@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { Market } from "./rpc.ts"
-import { addEntry, arraySpan, bareSpec, cacheSlot, core, desktop, entrySpec, localSpec, matches, newer, pairDisabled, pluginsOf, rankReadmeImages, removeEntry, removePluginEntries, retargetPluginEntries, samePackage, search, sortRows, tuiOnlyExports } from "./logic.ts"
+import { addEntry, arraySpan, bareSpec, cacheSlot, core, desktop, entrySpec, localSpec, matches, newer, pairDisabled, pluginsOf, rankReadmeImages, removeEntry, removePluginEntries, retargetPluginEntries, samePackage, search, sortRows, tuiOnlyExports, validPackageName } from "./logic.ts"
 import type { Filters, SortDir, SortField } from "./logic.ts"
 import fs from "node:fs/promises"
 import { execFile, spawn } from "node:child_process"
@@ -827,7 +827,7 @@ export default Plugin.define({
       const written = new Map<string, string>()
       let saved: SavedConfig[] = []
       try {
-        if (!/^(@[\w.-]+\/)?[\w.-]+$/.test(input.name)) throw new Error("err.badName")
+        if (!validPackageName(input.name)) throw new Error("err.badName")
         // Pin the version npm publishes. A bare spec is resolved through this machine's npm mirror at load time, and
         // that mirror's `latest` lags behind npmjs, which is how an update could look done and change nothing.
         const { version, tuiOnly } = await npmInfo(input.name)
@@ -1051,8 +1051,8 @@ export default Plugin.define({
 
     /** Display previews for the packages on the current page: first README content image, or none. */
     const previews = async (input: { names: string[] }) => {
-      const valid = /^(@[\w.-]+\/)?[\w.-]+$/
-      const names = [...new Set(input.names.filter((name) => typeof name === "string" && valid.test(name)))].slice(0, 20)
+      const valid = validPackageName
+      const names = [...new Set(input.names.filter((name) => typeof name === "string" && valid(name)))].slice(0, 20)
       const items: Array<{ name: string; images: string[] }> = new Array(names.length)
       let next = 0
       const worker = async () => {
@@ -1070,7 +1070,7 @@ export default Plugin.define({
       const written = new Map<string, string>()
       let saved: SavedConfig[] = []
       try {
-        if (!/^(@[\w.-]+\/)?[\w.-]+$/.test(input.name)) throw new Error("err.badName")
+        if (!validPackageName(input.name)) throw new Error("err.badName")
         saved = await readConfigs(true)
         const matchesName = (entry: unknown) => {
           const value = entrySpec(entry)

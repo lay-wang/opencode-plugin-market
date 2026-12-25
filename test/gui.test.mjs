@@ -602,12 +602,46 @@ assert.ok(
   "the other preview remains visible when one fails",
 )
 imageStates.set(alphaPreviewId, { status: "loading" })
+const loadingPreviewTree = page.render(view, {})
 assert.equal(
-  find(page.render(view, {}), (n) => n.props?.key === "preview-opencode-alpha-0"),
+  find(loadingPreviewTree, (n) => n.props?.key === "preview-opencode-alpha-0"),
   undefined,
-  "a still-loading preview does not reserve blank space",
+  "a still-loading preview does not render an image before it loads",
+)
+assert.ok(
+  find(loadingPreviewTree, (n) => n.props?.key === "preview-loading-opencode-alpha-0"),
+  "a still-loading preview reserves its slot with a placeholder so cards do not jump",
 )
 imageStates.set(alphaPreviewId, { status: "loaded", width: 640, height: 360 })
+
+// 4c-1) The list waits for preview metadata before showing cards, so rows and buttons keep their positions.
+const basePreviews = rpcResults.previews
+let releasePreviews
+rpcResults.previews = (input) => new Promise((resolve) => { releasePreviews = () => resolve(basePreviews(input)) })
+const refreshForPreviews = find(page.render(view, {}), (n) => n.type === "iconButton" && n.props?.key === "refresh")
+refreshForPreviews.props.onPress()
+await new Promise((r) => setTimeout(r, 0))
+const waitingTree = page.render(view, {})
+assert.equal(
+  find(waitingTree, (n) => String(n.props?.key || "").startsWith("card-")),
+  undefined,
+  "cards wait for preview URLs instead of rendering first and shifting later",
+)
+assert.ok(find(waitingTree, (n) => n.props?.key === "loading"), "a loading indicator is shown while previews resolve")
+releasePreviews()
+await new Promise((r) => setTimeout(r, 20))
+rpcResults.previews = basePreviews
+const afterPreviews = page.render(view, {})
+assert.ok(find(afterPreviews, (n) => n.props?.key === "preview-strip-opencode-alpha"), "cards and their preview slots render together")
+
+// 4c-1b) Long card titles shrink and truncate inside the title row instead of pushing version/status past the card edge.
+const alphaCardForLayout = find(afterPreviews, (n) => n.props?.key === "card-opencode-alpha")
+const alphaTitle = find(alphaCardForLayout, (n) => n.type === "text" && n.text === "opencode-alpha")
+assert.ok(alphaTitle, "card title text exists")
+assert.equal(alphaTitle.props.noWrap, true, "card title stays on one line")
+assert.equal(alphaTitle.props.truncate, true, "long card titles end with an ellipsis")
+assert.equal(alphaTitle.props.shrink, true, "card title may shrink below its content width")
+assert.equal(alphaTitle.props.minW, 0, "card title can shrink all the way to fit beside its badges")
 
 // 4c-2) Multi-screenshot gallery: clicking a card tile opens the App Store-style viewer at that image.
 const previewOpen = find(discoverAgain, (n) => n.props?.key === "preview-open-opencode-alpha-0")
