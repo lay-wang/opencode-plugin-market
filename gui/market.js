@@ -25,7 +25,7 @@ function registerMarket(ctx, shared) {
       return null
     }
   })()
-  const PREVIEW_CONCURRENCY = 4
+  const PREVIEW_CONCURRENCY = 10
   const PREVIEW_TICK_MS = 120
 
   const state = {

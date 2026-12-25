@@ -805,7 +805,7 @@ const tabsBack = find(page.render(view, {}), (n) => n.type === "tabs" && n.props
 tabsBack.props.onChange({ value: "discover" })
 await new Promise((r) => setTimeout(r, 20))
 
-// 4g) Preview loading is capped at 4 concurrent Images.Load calls, visible (top) cards first, and further tiles queue behind them.
+// 4g) Preview loading is capped at 10 concurrent Images.Load calls, visible (top) cards first, and further tiles queue behind them.
 // Let the previous search-box debounce settle before swapping in the queue fixture.
 await new Promise((r) => setTimeout(r, 240))
 const originalLoad = images.Load
@@ -817,10 +817,7 @@ rpcResults.market = () => ({ at: Date.now(), total: queueRows.length, items: que
 rpcResults.previews = (input) => ({
   items: input.names.map((name) => ({
     name,
-    images: [
-      `https://raw.githubusercontent.com/acme/${name}/HEAD/a.png`,
-      `https://raw.githubusercontent.com/acme/${name}/HEAD/b.png`,
-    ],
+    images: ["a", "b", "c"].map((file) => `https://raw.githubusercontent.com/acme/${name}/HEAD/${file}.png`),
   })),
 })
 const held = []
@@ -835,19 +832,29 @@ images.State = (id) => heldStates.get(id) || originalState(id)
 const queueRefresh = find(page.render(view, {}), (n) => n.type === "iconButton" && n.props?.key === "refresh")
 queueRefresh.props.onPress()
 await new Promise((r) => setTimeout(r, 30))
-assert.equal(held.length, 4, "only four image loads are in flight at once")
+assert.equal(held.length, 10, "only ten image loads are in flight at once")
 assert.deepEqual(
-  held.map((src) => src.match(/acme\/([^/]+)\//)[1]),
+  held.slice(0, 4).map((src) => src.match(/acme\/([^/]+)\//)[1]),
   ["queue-0", "queue-1", "queue-2", "queue-3"],
   "visible cards' first screenshots load before anything else",
+)
+assert.deepEqual(
+  held.slice(4, 8).map((src) => src.match(/acme\/([^/]+)\//)[1]),
+  ["queue-0", "queue-1", "queue-2", "queue-3"],
+  "visible cards' second screenshots come before lower cards",
+)
+assert.deepEqual(
+  held.slice(8).map((src) => src.split("/").at(-1)),
+  ["c.png", "c.png"],
+  "remaining slots go to visible cards' later screenshots",
 )
 const queueTree = page.render(view, {})
 assert.ok(find(queueTree, (n) => n.props?.key === "preview-loading-queue-0-0"), "pending tile keeps a placeholder")
 assert.ok(find(queueTree, (n) => n.props?.key === "preview-loading-queue-4-0"), "below-fold cards stay queued without fetching")
 heldStates.set("held-0", { status: "loaded", width: 640, height: 360 })
 await new Promise((r) => setTimeout(r, 180))
-assert.equal(held.length, 5, "a finished image frees one slot for the next queued tile")
-assert.match(held[4], /acme\/queue-0\/HEAD\/b\.png$/, "next in queue is the same visible card's second screenshot")
+assert.equal(held.length, 11, "a finished image frees one slot for the next queued tile")
+assert.match(held[10], /acme\/queue-2\/HEAD\/c\.png$/, "next in queue is the remaining visible card screenshot")
 const loadedQueueTree = page.render(view, {})
 assert.ok(find(loadedQueueTree, (n) => n.type === "image" && n.props?.key === "preview-queue-0-0"), "loaded image appears while others wait")
 
