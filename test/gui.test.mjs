@@ -581,28 +581,36 @@ assert.ok(find(discoverAgain, (n) => n.type === "button" && n.props?.key === "fi
 assert.equal(find(discoverAgain, (n) => n.props?.key === "npm-notice"), undefined, "npm notice is only in the npm tab")
 console.log("npm tab ok")
 
-// 4c) Previews: only the packages with an image show one; a failed or absent image leaves no image node.
-const alphaPreview = find(discoverAgain, (n) => n.type === "image" && n.props?.key === "preview-opencode-alpha")
-assert.ok(alphaPreview, "README preview renders for the catalog entry that has one")
-assert.equal(find(discoverAgain, (n) => n.props?.key === "preview-opencode-beta"), undefined, "entry without a preview renders no image")
+// 4c) Previews: all card candidates (up to 3) are visible together in a horizontal strip; absent images render nothing.
+const alphaPreview = find(discoverAgain, (n) => n.type === "image" && n.props?.key === "preview-opencode-alpha-0")
+const alphaPreviewSecond = find(discoverAgain, (n) => n.type === "image" && n.props?.key === "preview-opencode-alpha-1")
+assert.ok(alphaPreview && alphaPreviewSecond, "both README previews render together on the card")
+const alphaStrip = find(discoverAgain, (n) => n.props?.key === "preview-strip-opencode-alpha")
+assert.ok(alphaStrip, "card preview uses a horizontal screenshot strip")
+assert.equal(alphaStrip.props.scrollX, true, "the card strip scrolls horizontally like dsh-market")
+assert.equal(find(discoverAgain, (n) => n.props?.key === "preview-opencode-beta-0"), undefined, "entry without a preview renders no image")
 const alphaPreviewId = `image-https://raw.githubusercontent.com/acme/opencode-alpha/HEAD/demo.png`
 assert.equal(images.State(alphaPreviewId).status, "loaded", "preview loaded through the host Images service")
 imageStates.set(alphaPreviewId, { status: "failed", error: "404" })
 assert.equal(
-  find(page.render(view, {}), (n) => n.props?.key === "preview-opencode-alpha"),
+  find(page.render(view, {}), (n) => n.props?.key === "preview-opencode-alpha-0"),
   undefined,
   "a failed preview disappears instead of leaving a blank image box",
 )
+assert.ok(
+  find(page.render(view, {}), (n) => n.props?.key === "preview-opencode-alpha-1"),
+  "the other preview remains visible when one fails",
+)
 imageStates.set(alphaPreviewId, { status: "loading" })
 assert.equal(
-  find(page.render(view, {}), (n) => n.props?.key === "preview-opencode-alpha"),
+  find(page.render(view, {}), (n) => n.props?.key === "preview-opencode-alpha-0"),
   undefined,
   "a still-loading preview does not reserve blank space",
 )
 imageStates.set(alphaPreviewId, { status: "loaded", width: 640, height: 360 })
 
-// 4c-2) Multi-screenshot gallery: the card shows one image, clicking it opens the App Store-style viewer.
-const previewOpen = find(discoverAgain, (n) => n.props?.key === "preview-open-opencode-alpha")
+// 4c-2) Multi-screenshot gallery: clicking a card tile opens the App Store-style viewer at that image.
+const previewOpen = find(discoverAgain, (n) => n.props?.key === "preview-open-opencode-alpha-0")
 assert.ok(previewOpen, "card preview is clickable as a gallery entry point")
 previewOpen.props.onPress()
 assert.equal(openedDialogs.at(-1).id, "screenshots", "clicking the preview opens the screenshot gallery")

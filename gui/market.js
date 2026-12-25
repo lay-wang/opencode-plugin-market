@@ -5,7 +5,11 @@ const { rpc, compact, errorText, messageOf } = require("./lib")
 
 const PAGE = 12
 const NPM_PAGE = 12
-const PREVIEW_HEIGHT = 110
+const CARD_SHOTS = 3
+const CARD_SHOT_W = 132
+const CARD_SHOT_H = 88
+const CONFIRM_SHOT_W = 200
+const CONFIRM_SHOT_H = 136
 const JOB_WAIT_MS = 11 * 60 * 1000
 
 /** The settings page: discover, install, update and remove catalog plugins. */
@@ -56,7 +60,9 @@ function registerMarket(ctx, shared) {
   const clearPreviews = () => {
     previewSeq++
     if (Images) {
-      for (const id of new Set(previewIds.values())) {
+      const unique = new Set()
+      for (const ids of previewIds.values()) for (const id of ids) unique.add(id)
+      for (const id of unique) {
         try {
           Images.Release(id)
         } catch {}
@@ -84,10 +90,14 @@ function registerMarket(ctx, shared) {
           : []
         if (!images.length) continue
         nextShots.set(item.name, images)
-        try {
-          const id = Images.Load(images[0], { maxSize: 512 })
-          if (id) next.set(item.name, id)
-        } catch {}
+        const ids = []
+        for (const src of images.slice(0, CARD_SHOTS)) {
+          try {
+            const id = Images.Load(src, { maxSize: 360 })
+            if (id) ids.push(id)
+          } catch {}
+        }
+        if (ids.length) next.set(item.name, ids)
       }
       previewIds = next
       previewShots = nextShots
@@ -97,29 +107,45 @@ function registerMarket(ctx, shared) {
   const previewVersion = () => {
     if (!Images || !previewIds.size) return "previews:none"
     return [...previewIds.entries()]
-      .map(([name, id]) => `${name}:${imageStatus(id)}`)
+      .flatMap(([name, ids]) => ids.map((id, index) => `${name}:${index}:${imageStatus(id)}`))
       .join("|")
-  }
-  const previewNode = (name) => {
-    if (!Images) return null
-    const id = previewIds.get(name)
-    if (!id) return null
-    if (imageStatus(id) !== "loaded") return null
-    return ui.image({ key: `preview-${name}`, image: id, w: "full", h: PREVIEW_HEIGHT, fit: "cover", radius: 6 })
   }
   const shotsOf = (name) => previewShots.get(name) || []
   const previewBlock = (entry) => {
-    const image = previewNode(entry.name)
-    if (!image) return null
-    return ui.box(
-      {
-        key: `preview-open-${entry.name}`,
-        w: "full",
-        cursor: "pointer",
-        help: T("viewScreenshots"),
-        onPress: () => openGallery(entry),
-      },
-      [image],
+    const ids = previewIds.get(entry.name) || []
+    const tiles = ids.flatMap((id, index) => {
+      if (imageStatus(id) !== "loaded") return []
+      return [
+        ui.box(
+          {
+            key: `preview-open-${entry.name}-${index}`,
+            w: CARD_SHOT_W,
+            h: CARD_SHOT_H,
+            shrink: false,
+            cursor: "pointer",
+            radius: 8,
+            border: "border-weak",
+            borderWidth: 1,
+            fill: "surface-1",
+            onPress: () => openGallery(entry, index),
+          },
+          [
+            ui.image({
+              key: `preview-${entry.name}-${index}`,
+              image: id,
+              w: CARD_SHOT_W,
+              h: CARD_SHOT_H,
+              fit: "contain",
+              radius: 7,
+            }),
+          ],
+        ),
+      ]
+    })
+    if (!tiles.length) return null
+    return ui.row(
+      { key: `preview-strip-${entry.name}`, w: "full", gap: 6, align: "center", scrollX: true },
+      tiles,
     )
   }
 
@@ -178,11 +204,11 @@ function registerMarket(ctx, shared) {
   }
   const confirmImageId = (src) => {
     if (!Images) return null
-    const key = `240:${src}`
+    const key = `420:${src}`
     let id = confirmImages.get(key)
     if (!id) {
       try {
-        id = Images.Load(src, { maxSize: 240 })
+        id = Images.Load(src, { maxSize: 420 })
       } catch {}
       if (id) confirmImages.set(key, id)
     }
@@ -531,7 +557,7 @@ function registerMarket(ctx, shared) {
               ? ui.col({ key: "confirm-shots", w: "full", gap: 6 }, [
                   ui.text(`${T("screenshots")} (${shots.length})`, { size: 12, weight: "medium", color: "text-weak" }),
                   ui.row(
-                    { key: "confirm-shot-row", w: "full", gap: 8, wrap: true },
+                    { key: "confirm-shot-row", w: "full", gap: 8, align: "center", scrollX: true },
                     shots.flatMap((src, index) => {
                       const id = shotIds[index]
                       const status = imageStatus(id)
@@ -541,11 +567,12 @@ function registerMarket(ctx, shared) {
                           ui.box(
                             {
                               key: `confirm-shot-loading-${index}`,
-                              w: 110,
-                              h: 64,
+                              w: CONFIRM_SHOT_W,
+                              h: CONFIRM_SHOT_H,
+                              shrink: false,
                               align: "center",
                               justify: "center",
-                              radius: 6,
+                              radius: 8,
                               border: "border-weak",
                               borderWidth: 1,
                               fill: "surface-1",
@@ -555,16 +582,30 @@ function registerMarket(ctx, shared) {
                         ]
                       }
                       return [
-                        ui.image({
-                          key: `confirm-shot-${index}`,
-                          image: id,
-                          w: 110,
-                          h: 64,
-                          fit: "cover",
-                          radius: 6,
-                          preview: true,
-                          label: `${entry.title || entry.name} ${T("screenshots")} ${index + 1}`,
-                        }),
+                        ui.box(
+                          {
+                            key: `confirm-shot-box-${index}`,
+                            w: CONFIRM_SHOT_W,
+                            h: CONFIRM_SHOT_H,
+                            shrink: false,
+                            radius: 8,
+                            border: "border-weak",
+                            borderWidth: 1,
+                            fill: "surface-1",
+                          },
+                          [
+                            ui.image({
+                              key: `confirm-shot-${index}`,
+                              image: id,
+                              w: CONFIRM_SHOT_W,
+                              h: CONFIRM_SHOT_H,
+                              fit: "contain",
+                              radius: 7,
+                              preview: true,
+                              label: `${entry.title || entry.name} ${T("screenshots")} ${index + 1}`,
+                            }),
+                          ],
+                        ),
                       ]
                     }),
                   ),
