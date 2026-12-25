@@ -709,6 +709,68 @@ rpcResults.market = (input) => ({
   counts,
 })
 
+// 4f) Installed view is the whole inventory: an off-catalog npm plugin appears with its badge and update button,
+// and the discovery filters/chips are hidden there.
+const defaultMarket = rpcResults.market
+const defaultUpdates = rpcResults.updates
+const installedEntry = entry("unlisted-x", {
+  title: "unlisted-x",
+  description: "",
+  descriptionZh: "",
+  owner: "",
+  stars: 0,
+  downloads: 0,
+  score: 0,
+  category: "",
+  label: "",
+  labelZh: "",
+  opencode: null,
+  surfaces: [],
+  health: "",
+  keywords: "",
+  installed: true,
+  offCatalog: true,
+  version: "2.0.0",
+})
+rpcResults.market = (input) =>
+  input.installed
+    ? {
+        at: Date.now(),
+        total: 2,
+        items: [entry("opencode-alpha", { installed: true }), installedEntry],
+        categories: [],
+        counts,
+      }
+    : defaultMarket(input)
+rpcResults.updates = () => ({
+  items: [
+    { name: "opencode-alpha", current: "1.0.0", latest: "1.0.0", repo: null, pending: false },
+    { name: "unlisted-x", current: "1.0.0", latest: "2.0.0", repo: null, pending: true },
+  ],
+})
+const tabsBeforeInstalled = find(page.render(view, {}), (n) => n.type === "tabs" && n.props?.key === "tabs")
+tabsBeforeInstalled.props.onChange({ value: "installed" })
+await new Promise((r) => setTimeout(r, 20))
+const installedRefresh = find(page.render(view, {}), (n) => n.type === "iconButton" && n.props?.key === "refresh")
+installedRefresh.props.onPress()
+await new Promise((r) => setTimeout(r, 20))
+const installedTree = page.render(view, {})
+assert.equal(rpcCalls.filter((c) => c.method === "market").at(-1).input.installed, true, "installed tab asks for the installed inventory")
+assert.equal(find(installedTree, (n) => n.props?.key === "filters"), undefined, "discovery filters are hidden on Installed")
+assert.equal(find(installedTree, (n) => n.props?.key === "chips"), undefined, "category chips are hidden on Installed")
+const offCard = find(installedTree, (n) => n.props?.key === "card-unlisted-x")
+assert.ok(offCard, "off-catalog installed package gets a card")
+assert.ok(JSON.stringify(offCard).includes(catalogs.zh.offCatalogBadge), "off-catalog card shows the not-in-OpenDock badge")
+assert.ok(JSON.stringify(offCard).includes(catalogs.zh.offCatalogDesc), "off-catalog card explains why it has no catalog metadata")
+assert.ok(find(offCard, (n) => n.type === "button" && n.props?.key === "update"), "off-catalog card can update when npm has a newer version")
+const installedTab = find(installedTree, (n) => n.type === "tabs" && n.props?.key === "tabs").props.items.find((i) => i.id === "installed")
+assert.equal(installedTab.badge, "2", "Installed tab badge counts installed packages, not pending updates")
+rpcResults.market = defaultMarket
+rpcResults.updates = defaultUpdates
+const tabsBack = find(page.render(view, {}), (n) => n.type === "tabs" && n.props?.key === "tabs")
+tabsBack.props.onChange({ value: "discover" })
+await new Promise((r) => setTimeout(r, 20))
+
 // 5) Header hidden -> slot renders null.
 const headerStore = services.Store.Value("header", true)
 // 6) commands run

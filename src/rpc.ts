@@ -25,6 +25,7 @@ const Entry = {
     pushedAt: { type: "number" },
     keywords: { type: "string" },
     installed: { type: "boolean" },
+    offCatalog: { type: "boolean" },
   },
   required: [
     "name",

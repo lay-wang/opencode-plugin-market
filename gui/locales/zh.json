@@ -139,5 +139,7 @@
   "npmNoticeTitle": "这里是 OpenDock 未收录的 npm OpenCode 插件",
   "npmNoticeBody": "这些插件声明了 OpenCode 插件入口，但未经 OpenDock 收录与审核，安装前请自行判断风险。列表按 npm 月下载量与 GitHub Star 综合排序。",
   "npmUnlistedBadge": "未收录",
-  "openNpm": "在 npm 打开"
+  "openNpm": "在 npm 打开",
+  "offCatalogBadge": "未收录于 OpenDock",
+  "offCatalogDesc": "已在本机安装，但未收录在 OpenDock 目录中。"
 }

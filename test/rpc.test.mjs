@@ -597,6 +597,28 @@ try {
   const installedNow = await call("npmSearch", { query: "tui", limit: 10, offset: 0 })
   assert.equal(installedNow.items.find((item) => item.name === "unlisted-tui")?.installed, false, "npm search keeps unlisted packages separate")
 
+  // The Installed view is the configured inventory: catalog entries plus installed npm packages OpenDock does not list.
+  await rm(join(configDir, "cli.json"), { force: true })
+  await writeFile(configPath, '{"plugins":["known-plugin@1.0.0","unlisted-installed@2.0.0","/tmp/local-plugin"]}\n')
+  runtime = [
+    { id: "known-plugin", source: { target: "known-plugin@1.0.0", version: "1.0.0" }, state: { status: "active" } },
+    { id: "unlisted-installed", source: { target: "unlisted-installed@2.0.0", version: "2.0.0" }, state: { status: "active" } },
+    { id: "/tmp/local-plugin", source: { path: "/tmp/local-plugin" }, state: { status: "active" } },
+  ]
+  const installedView = await call("market", { ...query, installed: true, opencode: "v2" })
+  assert.deepEqual(
+    installedView.items.map((item) => ({ name: item.name, offCatalog: item.offCatalog === true, installed: item.installed, version: item.version })),
+    [
+      { name: "known-plugin", offCatalog: false, installed: true, version: "1.0.0" },
+      { name: "unlisted-installed", offCatalog: true, installed: true, version: "2.0.0" },
+    ],
+    "installed view includes configured npm packages absent from the catalog, with runtime versions, and skips local paths",
+  )
+  const installedSearch = await call("market", { ...query, installed: true, query: "unlisted" })
+  assert.deepEqual(installedSearch.items.map((item) => item.name), ["unlisted-installed"], "search covers off-catalog installed packages")
+  await writeFile(configPath, '{"plugins":[]}\n')
+  runtime = []
+
   // Display previews: rank README content images (screenshots/demos over banners and charts); no fallback card.
   const previewFetches = []
   const textResponse = (text) => ({ ok: true, status: 200, headers: new Headers({ "content-type": "text/plain" }), text: async () => text })
@@ -650,6 +672,7 @@ try {
     !previewFetches.some((line) => line.includes("opengraph.githubassets.com")),
     "packages without a README image do not fall back to an auto-generated social card",
   )
+  assert.ok(!previewFetches.some((line) => line.startsWith("HEAD ")), "preview discovery reads the README without probing every image")
   const previewFetchesAfter = previewFetches.length
   const cachedPreview = await call("previews", { names: ["preview-ok"] })
   assert.deepEqual(cachedPreview.items[0].images, [

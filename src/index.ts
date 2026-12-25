@@ -3,7 +3,7 @@ import { Market } from "./rpc.ts"
 import { addEntry, arraySpan, bareSpec, cacheSlot, core, desktop, entrySpec, localSpec, matches, newer, pairDisabled, pluginsOf, rankReadmeImages, removeEntry, removePluginEntries, retargetPluginEntries, samePackage, search, sortRows, tuiOnlyExports } from "./logic.ts"
 import type { Filters, SortDir, SortField } from "./logic.ts"
 import fs from "node:fs/promises"
-import { spawn } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -43,6 +43,7 @@ type Entry = {
   /** The last commit, in ms. The only date the API publishes; there is no "first seen" one. */
   pushedAt: number
   keywords: string
+  offCatalog?: boolean
 }
 
 type Category = { id: string; label: string; labelZh: string; count: number }
@@ -340,25 +341,55 @@ const npmRank = (item: { downloads: number; stars: number }) =>
 // when none exist). Only URLs are cached; no image bytes are held server-side, and the cache is bounded.
 const PREVIEW_OK_MS = 12 * 60 * 60 * 1000
 const PREVIEW_MISS_MS = 30 * 60 * 1000
+const PREVIEW_RETRY_MS = 2 * 60 * 1000
 const PREVIEW_MAX = 1200
-const previewCache = new Map<string, { at: number; images: string[] }>()
+const previewCache = new Map<string, { at: number; images: string[]; ok: boolean }>()
 
 const repoParts = (repo: string | null) => repo?.match(/^https:\/\/github\.com\/([^/\s]+)\/([^/\s#?]+)\/?$/i)?.slice(1, 3) ?? null
 
-// Only these hosts are checked server-side; other https hosts are left to the desktop image loader (no SSRF).
-const VERIFY_IMAGE_HOST =
-  /^https:\/\/(?:(?:raw|user-images|private-user-images|media|objects|cloud)\.githubusercontent\.com|github\.com)\//i
-
-async function fetchLimitedText(url: string, maxBytes = 256 * 1024): Promise<string | null> {
-  try {
-    const res = await fetch(url, {
-      headers: { accept: "text/plain", "user-agent": "opencode-plugin-market" },
-      signal: AbortSignal.timeout(5000),
+// Node/Bun fetch ignores the macOS system proxy, so raw.githubusercontent.com timeouts even when the browser can load it.
+let proxyReady: Promise<string | null> | undefined
+function systemProxy(): Promise<string | null> {
+  const env = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy
+  if (env) return Promise.resolve(env)
+  if (proxyReady) return proxyReady
+  proxyReady = new Promise((resolve) => {
+    if (process.platform !== "darwin") return resolve(null)
+    execFile("scutil", ["--proxy"], { timeout: 2000 }, (error, stdout) => {
+      if (error) return resolve(null)
+      const value = (key: string) => stdout.match(new RegExp(`\\b${key}\\s*:\\s*(\\S+)`))?.[1] ?? ""
+      const enabled = value("HTTPSEnable") === "1" ? "HTTPS" : value("HTTPEnable") === "1" ? "HTTP" : ""
+      const host = enabled ? value(`${enabled}Proxy`) : ""
+      const port = enabled ? value(`${enabled}Port`) : ""
+      resolve(host && port ? `http://${host}:${port}` : null)
     })
-    if (!res.ok) return null
+  })
+  return proxyReady
+}
+
+async function githubFetch(url: string, init: RequestInit & { proxy?: string } = {}) {
+  const proxy = await systemProxy()
+  if (proxy && (process.versions as { bun?: string }).bun) {
+    try {
+      return await fetch(url, { ...init, proxy } as RequestInit)
+    } catch {}
+  }
+  return fetch(url, init)
+}
+
+type TextResult = { text: string | null; ok: boolean; missing: boolean }
+
+async function fetchLimitedText(url: string, maxBytes = 256 * 1024): Promise<TextResult> {
+  try {
+    const res = await githubFetch(url, {
+      headers: { accept: "text/plain", "user-agent": "opencode-plugin-market" },
+      signal: AbortSignal.timeout(8000),
+    })
+    if (res.status === 404) return { text: null, ok: false, missing: true }
+    if (!res.ok) return { text: null, ok: false, missing: false }
     if (!res.body || typeof res.body.getReader !== "function") {
-      const text = await res.text()
-      return text.length > maxBytes ? text.slice(0, maxBytes) : text
+      const full = await res.text()
+      return { text: full.length > maxBytes ? full.slice(0, maxBytes) : full, ok: true, missing: false }
     }
     const reader = res.body.getReader()
     const decoder = new TextDecoder()
@@ -376,66 +407,50 @@ async function fetchLimitedText(url: string, maxBytes = 256 * 1024): Promise<str
       text += decoder.decode(chunk, { stream: true })
     }
     text += decoder.decode()
-    return text
+    return { text, ok: true, missing: false }
   } catch {
-    return null
+    return { text: null, ok: false, missing: false }
   }
 }
 
-async function imageIsUsable(url: string): Promise<boolean> {
-  if (!VERIFY_IMAGE_HOST.test(url)) return true
-  try {
-    const res = await fetch(url, {
-      method: "HEAD",
-      redirect: "follow",
-      headers: { "user-agent": "opencode-plugin-market" },
-      signal: AbortSignal.timeout(4000),
-    })
-    if (!res.ok) return false
-    const type = (res.headers?.get?.("content-type") ?? "").toLowerCase()
-    if (type && !type.startsWith("image/")) return false
-    const length = Number(res.headers?.get?.("content-length") ?? 0)
-    return !(Number.isFinite(length) && length > 0 && length < 512)
-  } catch {
-    return false
-  }
-}
-
-async function readmePreviews(repo: string): Promise<string[]> {
+async function readmePreviews(repo: string): Promise<{ images: string[]; ok: boolean }> {
   const parts = repoParts(repo)
-  if (!parts) return []
+  if (!parts) return { images: [], ok: true }
   const [owner, name] = parts
-  const candidates: string[] = []
   for (const file of ["README.md", "readme.md"]) {
-    const text = await fetchLimitedText(`https://raw.githubusercontent.com/${owner}/${name}/HEAD/${file}`)
-    if (!text) continue
-    candidates.push(...rankReadmeImages(text, owner, name))
-    if (candidates.length) break
+    const got = await fetchLimitedText(`https://raw.githubusercontent.com/${owner}/${name}/HEAD/${file}`)
+    // A network failure is not proof that there are no images: retry soon instead of caching a miss for 30 minutes.
+    if (!got.ok && !got.missing) return { images: [], ok: false }
+    if (!got.ok || !got.text) continue
+    return { images: rankReadmeImages(got.text, owner, name).slice(0, 6), ok: true }
   }
-  const checked = candidates.slice(0, 8)
-  if (!checked.length) return []
-  const usable = await Promise.all(checked.map(imageIsUsable))
-  return checked.filter((_, index) => usable[index]).slice(0, 6)
+  return { images: [], ok: true }
 }
 
 async function previewImages(name: string): Promise<string[]> {
   const hit = previewCache.get(name)
-  if (hit && Date.now() - hit.at < (hit.images.length ? PREVIEW_OK_MS : PREVIEW_MISS_MS)) {
+  const ttl = hit && Date.now() - hit.at < (hit.images.length ? PREVIEW_OK_MS : hit.ok ? PREVIEW_MISS_MS : PREVIEW_RETRY_MS)
+  if (hit && ttl) {
     previewCache.delete(name)
     previewCache.set(name, hit)
     return hit.images
   }
   let images: string[] = []
+  let ok = true
   try {
     const meta = await npmInfo(name)
     const parts = repoParts(meta.repo)
     if (parts) {
       const repo = `https://github.com/${parts[0]}/${parts[1]}`
-      images = await readmePreviews(repo)
+      const result = await readmePreviews(repo)
+      images = result.images
+      ok = result.ok
     }
-  } catch {}
+  } catch {
+    ok = false
+  }
   previewCache.delete(name)
-  previewCache.set(name, { at: Date.now(), images })
+  previewCache.set(name, { at: Date.now(), images, ok })
   while (previewCache.size > PREVIEW_MAX) {
     const oldest = previewCache.keys().next().value
     if (oldest === undefined) break
@@ -694,14 +709,61 @@ export default Plugin.define({
 
     const market = async (filter: Filter) => {
       const { at, items, categories } = await readCatalog(filter.refresh)
-      const installed = new Set((await specs()).filter((spec) => !spec.startsWith("-")).map(bareSpec))
+      const activeSpecs = (await specs()).filter((spec) => !spec.startsWith("-"))
+      const installed = new Set(activeSpecs.map(bareSpec))
       const isInstalled = (entry: Entry) => [...installed].some((spec) => samePackage(spec, entry.name))
       const query = filter.query.trim()
       // With a query, the fuzzy order is the ranking. Without one, the user's sort decides.
-      const rows = (query ? search(items, query) : sortRows(items, filter.sort, filter.dir))
-        .filter((entry) => matches(entry, filter as Filters))
-        .filter((entry) => !filter.installed || isInstalled(entry))
-        .map((entry) => ({ ...entry, installed: isInstalled(entry) }))
+      let rows: Array<Entry & { installed: boolean; offCatalog?: boolean }>
+      if (filter.installed) {
+        // The Installed view is the configured inventory, not a catalog filter: list every installed package even
+        // when OpenDock does not list it (or its surface/API metadata would hide it under "runs here").
+        rows = (query ? search(items, query) : sortRows(items, filter.sort, filter.dir))
+          .filter((entry) => isInstalled(entry))
+          .filter((entry) => !filter.hidden.includes(entry.name))
+          .filter((entry) => !filter.only || filter.only.includes(entry.name))
+          .map((entry) => ({ ...entry, installed: true }))
+        const catalogNames = [...new Set(items.map((entry) => entry.name))]
+        const runtime = await list()
+        for (const spec of activeSpecs) {
+          if (localSpec(spec)) continue
+          const name = bareSpec(spec)
+          if (!name || name === SELF || name === "opencode-plugin-market") continue
+          if (catalogNames.some((known) => samePackage(known, name))) continue
+          if (filter.hidden.includes(name)) continue
+          if (filter.only && !filter.only.includes(name)) continue
+          if (query && !name.toLowerCase().includes(query.toLowerCase())) continue
+          if (rows.some((row) => samePackage(row.name, name))) continue
+          const version = (find(runtime, spec)?.source.version as string | undefined) ?? specVersion(spec) ?? ""
+          rows.push({
+            name,
+            title: name,
+            version,
+            owner: "",
+            avatar: null,
+            description: "",
+            descriptionZh: "",
+            stars: 0,
+            downloads: 0,
+            score: 0,
+            category: "",
+            label: "",
+            labelZh: "",
+            opencode: null,
+            surfaces: [],
+            tuiOnly: false,
+            health: "",
+            pushedAt: 0,
+            keywords: "",
+            installed: true,
+            offCatalog: true,
+          })
+        }
+      } else {
+        rows = (query ? search(items, query) : sortRows(items, filter.sort, filter.dir))
+          .filter((entry) => matches(entry, filter as Filters))
+          .map((entry) => ({ ...entry, installed: isInstalled(entry) }))
+      }
 
       // Counts come from the whole catalog, as the site shows them, not from the current search.
       const count = (test: (entry: Entry) => boolean) => items.filter(test).length
@@ -991,7 +1053,16 @@ export default Plugin.define({
     const previews = async (input: { names: string[] }) => {
       const valid = /^(@[\w.-]+\/)?[\w.-]+$/
       const names = [...new Set(input.names.filter((name) => typeof name === "string" && valid.test(name)))].slice(0, 20)
-      const items = await Promise.all(names.map(async (name) => ({ name, images: await previewImages(name) })))
+      const items: Array<{ name: string; images: string[] }> = new Array(names.length)
+      let next = 0
+      const worker = async () => {
+        for (;;) {
+          const index = next++
+          if (index >= names.length) return
+          items[index] = { name: names[index], images: await previewImages(names[index]) }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(4, names.length) }, worker))
       return { items }
     }
 

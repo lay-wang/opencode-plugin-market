@@ -79,30 +79,35 @@ function registerMarket(ctx, shared) {
       return
     }
     const seq = previewSeq
-    try {
-      const result = await rpc(Server, "previews", { names })
-      if (seq !== previewSeq) return
-      const next = new Map()
-      const nextShots = new Map()
-      for (const item of result.items || []) {
-        const images = Array.isArray(item?.images)
-          ? item.images.filter((src) => typeof src === "string" && /^https:\/\//i.test(src)).slice(0, 6)
-          : []
-        if (!images.length) continue
-        nextShots.set(item.name, images)
-        const ids = []
-        for (const src of images.slice(0, CARD_SHOTS)) {
-          try {
-            const id = Images.Load(src, { maxSize: 360 })
-            if (id) ids.push(id)
-          } catch {}
+    // Small batches: the first cards' screenshots appear as soon as their one README resolves, and a slow card
+    // does not hold up the rest of the page.
+    for (let start = 0; start < names.length; start += 3) {
+      const batch = names.slice(start, start + 3)
+      try {
+        const result = await rpc(Server, "previews", { names: batch })
+        if (seq !== previewSeq) return
+        let touched = false
+        for (const item of result.items || []) {
+          const images = Array.isArray(item?.images)
+            ? item.images.filter((src) => typeof src === "string" && /^https:\/\//i.test(src)).slice(0, 6)
+            : []
+          if (!images.length) continue
+          previewShots.set(item.name, images)
+          const ids = []
+          for (const src of images.slice(0, CARD_SHOTS)) {
+            try {
+              const id = Images.Load(src, { maxSize: 360 })
+              if (id) ids.push(id)
+            } catch {}
+          }
+          if (ids.length) {
+            previewIds.set(item.name, ids)
+            touched = true
+          }
         }
-        if (ids.length) next.set(item.name, ids)
-      }
-      previewIds = next
-      previewShots = nextShots
-      changed.Fire()
-    } catch {}
+        if (touched) changed.Fire()
+      } catch {}
+    }
   }
   const previewVersion = () => {
     if (!Images || !previewIds.size) return "previews:none"
@@ -471,6 +476,7 @@ function registerMarket(ctx, shared) {
     state.error = null
     state.loadError = null
     void load()
+    if (next === "installed") void refreshUpdates()
   }
 
   const zh = () => I18n.Locale().id.startsWith("zh")
@@ -868,6 +874,7 @@ function registerMarket(ctx, shared) {
       .filter((word) => word && word !== "opencode-plugin" && word !== "opencode")
       .slice(0, 3)
     const tuiOnly = entry.tuiOnly
+    const offCatalog = Boolean(entry.offCatalog)
     return ui.col(
       { key: `card-${entry.name}`, w: "full", gap: 8, pad: 12, radius: 8, border: "border-weak", borderWidth: 1, fill: "surface-1" },
       [
@@ -876,34 +883,39 @@ function registerMarket(ctx, shared) {
           {
             key: "title",
             cursor: "pointer",
-            help: T("openPage"),
+            help: offCatalog ? T("openNpm") : T("openPage"),
             w: "full",
-            onPress: () => System.OpenExternal(openPageUrl(entry.name)),
+            onPress: () =>
+              System.OpenExternal(
+                offCatalog ? `https://www.npmjs.com/package/${entry.name}` : openPageUrl(entry.name),
+              ),
           },
           [
             ui.row({ gap: 6, align: "center", wrap: true }, [
-              ui.text(entry.title, { size: 14, weight: "semibold", color: "text-strong" }),
+              ui.text(offCatalog ? entry.name : entry.title, { size: 14, weight: "semibold", color: "text-strong" }),
               entry.version ? ui.text(`v${entry.version}`, { size: 11, color: "text-weaker" }) : null,
               entry.installed ? ui.text(`✓ ${T("installedBadge")}`, { size: 11, color: "status-success" }) : null,
             ]),
           ],
         ),
-        ui.text(`${entry.owner} · ↓${compact(entry.downloads)} · ★${compact(entry.stars)}`, {
+        ui.text(offCatalog ? `npmjs.org · ${T("offCatalogBadge")}` : `${entry.owner} · ↓${compact(entry.downloads)} · ★${compact(entry.stars)}`, {
           size: 11,
           color: "text-weaker",
           noWrap: true, truncate: true,
           w: "full",
         }),
-        ui.text(descOf(entry), { size: 12, lineHeight: 18, color: "text-weak", wrap: true, maxLines: 3, grow: 1, w: "full" }),
-        ui.row({ gap: 4, wrap: true, align: "center", w: "full" }, [
-          tag(`tag-cat`, labelOf(entry)),
-          ...tags.map((word, index) => tag(`tag-${index}`, word)),
-          entry.health === "danger" ? tag("tag-danger", T("danger"), "danger") : null,
-          entry.opencode && entry.opencode !== "v2" && entry.opencode !== "both"
-            ? tag("tag-v1", String(entry.opencode), "danger")
-            : null,
-          tuiOnly ? tag("tag-tui", T("tuiOnly"), "warning") : null,
-        ]),
+        ui.text(offCatalog ? T("offCatalogDesc") : descOf(entry), { size: 12, lineHeight: 18, color: "text-weak", wrap: true, maxLines: 3, grow: 1, w: "full" }),
+        offCatalog
+          ? ui.row({ gap: 4, wrap: true, align: "center", w: "full" }, [tag("tag-off", T("offCatalogBadge"), "warning")])
+          : ui.row({ gap: 4, wrap: true, align: "center", w: "full" }, [
+              tag(`tag-cat`, labelOf(entry)),
+              ...tags.map((word, index) => tag(`tag-${index}`, word)),
+              entry.health === "danger" ? tag("tag-danger", T("danger"), "danger") : null,
+              entry.opencode && entry.opencode !== "v2" && entry.opencode !== "both"
+                ? tag("tag-v1", String(entry.opencode), "danger")
+                : null,
+              tuiOnly ? tag("tag-tui", T("tuiOnly"), "warning") : null,
+            ]),
         ui.row({ gap: 6, align: "center", w: "full", mt: 2 }, [
           update
             ? ui.button({
@@ -1082,6 +1094,7 @@ function registerMarket(ctx, shared) {
           size: "small",
           variant: "neutral",
           loading: state.updating !== null,
+          disabled: state.updating !== null,
           onPress: () => void updateAll(),
         }),
         ui.iconButton({
@@ -1110,7 +1123,7 @@ function registerMarket(ctx, shared) {
         variant: "underline",
         items: [
           { id: "discover", label: T("discover") },
-          { id: "installed", label: T("installedOnly"), badge: items.length ? String(items.length) : undefined },
+          { id: "installed", label: T("installedOnly"), badge: state.updates.length ? String(state.updates.length) : undefined },
           { id: "favorites", label: T("favorites"), badge: lists().favorites.length ? String(lists().favorites.length) : undefined },
           { id: "hidden", label: T("hiddenTab"), badge: lists().hidden.length ? String(lists().hidden.length) : undefined },
           { id: "npm", label: T("npmTab") },
@@ -1127,7 +1140,7 @@ function registerMarket(ctx, shared) {
           icon: "magnifying-glass",
           clearable: editor.Text().length > 0,
         }),
-        state.tab !== "npm"
+        state.tab !== "npm" && state.tab !== "installed"
           ? ui.button({
               key: "filters",
               text: activeCount() ? `${T("filters")} (${activeCount()})` : T("filters"),
@@ -1136,7 +1149,7 @@ function registerMarket(ctx, shared) {
             })
           : null,
       ]),
-      state.tab !== "npm"
+      state.tab !== "npm" && state.tab !== "installed"
         ? ui.row({ key: "chips", w: "full", gap: 6, align: "center", wrap: true }, [
             ui.button({
               key: "cat-all",

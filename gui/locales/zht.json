@@ -139,5 +139,7 @@
   "npmNoticeTitle": "這裡是 OpenDock 未收錄的 npm OpenCode 外掛",
   "npmNoticeBody": "這些外掛宣告了 OpenCode 外掛入口，但未經 OpenDock 收錄與審核，安裝前請自行判斷風險。列表依 npm 月下載量與 GitHub Star 綜合排序。",
   "npmUnlistedBadge": "未收錄",
-  "openNpm": "在 npm 開啟"
+  "openNpm": "在 npm 開啟",
+  "offCatalogBadge": "未收錄於 OpenDock",
+  "offCatalogDesc": "已在本機安裝，但未收錄在 OpenDock 目錄中。"
 }
