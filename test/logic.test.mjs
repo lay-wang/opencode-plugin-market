@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { addEntry, cacheSlot, localSpec, matches, newer, pairDisabled, pluginsOf, removeEntry, samePackage, search, sortRows } from "../src/logic.ts"
+import { addEntry, cacheSlot, localSpec, matches, newer, pairDisabled, pluginsOf, removeEntry, samePackage, search, sortRows, tuiOnlyExports } from "../src/logic.ts"
 
 const cases = [
   ["newer: a patch ahead", newer("0.49.45", "0.49.42"), true],
@@ -77,6 +77,17 @@ assert.equal(matches({ ...fresh, surfaces: ["tui"] }, { ...filter, opencode: "v2
 assert.equal(matches({ ...fresh, surfaces: ["server", "tui"] }, { ...filter, opencode: "v2" }, now), true, "filter: server and TUI is compatible")
 assert.equal(matches({ ...fresh, surfaces: ["gui"] }, { ...filter, opencode: "v2" }, now), true, "filter: a GUI extension is compatible")
 assert.equal(matches({ ...fresh, surfaces: [] }, { ...filter, opencode: "v2" }, now), false, "filter: no declared surface is not compatible")
+assert.equal(matches({ ...fresh, surfaces: ["tui"] }, { ...filter, opencode: "tui" }, now), true, "filter: TUI-only runs in the CLI")
+assert.equal(matches({ ...fresh, surfaces: ["server", "tui"] }, { ...filter, opencode: "tui" }, now), true, "filter: server and TUI runs in the CLI")
+assert.equal(matches({ ...fresh, surfaces: ["server"] }, { ...filter, opencode: "tui" }, now), false, "filter: server-only is not a TUI plugin")
+assert.equal(matches({ ...fresh, opencode: "v1", surfaces: ["tui"] }, { ...filter, opencode: "tui" }, now), false, "filter: v1 is not CLI compatible")
+assert.equal(matches({ ...fresh, opencode: "both", surfaces: ["tui"] }, { ...filter, opencode: "tui" }, now), true, "filter: both is CLI compatible")
+// TUI-only packages export only ./tui and belong in cli.json; anything with a server surface stays in opencode.jsonc.
+assert.equal(tuiOnlyExports({ "./tui": "./src/tui.ts" }), true, "exports: TUI-only package")
+assert.equal(tuiOnlyExports({ ".": "./src/index.ts", "./tui": "./src/tui.ts" }), false, "exports: server plus TUI")
+assert.equal(tuiOnlyExports({ "./gui-experimental": "./gui/plugin.toml", "./tui": "./src/tui.ts" }), false, "exports: GUI plus TUI")
+assert.equal(tuiOnlyExports({ ".": "./src/index.ts" }), false, "exports: server-only package")
+assert.equal(tuiOnlyExports(undefined), false, "exports: no export map")
 console.log("sort and filter checks passed")
 
 // The pairing behind the switch list: a "-" line may spell the plugin as the runtime id, as the package, or with a

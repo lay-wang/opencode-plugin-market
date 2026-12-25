@@ -409,10 +409,19 @@ export type Filterable = {
 /** A plugin with no server or GUI surface extends the terminal UI only, which the desktop app does not render. */
 export const desktop = (surfaces: string[]) => surfaces.includes("server") || surfaces.includes("gui")
 
+/** True when a package's exports offer only the terminal UI, so it belongs in `cli.json` rather than opencode.jsonc. */
+export function tuiOnlyExports(exports: unknown): boolean {
+  if (!exports || typeof exports !== "object" || Array.isArray(exports)) return false
+  const keys = Object.keys(exports as Record<string, unknown>)
+  const hasTui = keys.includes("./tui")
+  const hasServer = keys.some((key) => key === "." || key === "./server" || key === "./gui-experimental")
+  return hasTui && !hasServer
+}
+
 export type Filters = {
   category: string | null
   health: string | null
-  /** `v2` and `v1` mean "runs on that host version", `none` means "declares nothing". */
+  /** `v2` is desktop-capable, `v1`/`both`/`none` are API declarations, and `tui` is terminal-UI capable. */
   opencode: string | null
   days: number | null
   minStars: number | null
@@ -430,6 +439,8 @@ export function matches(entry: Filterable, filter: Filters, now = Date.now()): b
   if (filter.health && entry.health !== filter.health) return false
   if (filter.opencode === "v2" && (entry.opencode !== "v2" && entry.opencode !== "both")) return false
   if (filter.opencode === "v2" && !desktop(entry.surfaces)) return false
+  if (filter.opencode === "tui" && (entry.opencode !== "v2" && entry.opencode !== "both")) return false
+  if (filter.opencode === "tui" && !entry.surfaces.includes("tui")) return false
   if (filter.opencode === "v1" && entry.opencode !== "v1" && entry.opencode !== "both") return false
   if (filter.opencode === "none" && entry.opencode !== null) return false
   if (filter.days && entry.pushedAt < Math.floor(now / 86_400_000) * 86_400_000 - filter.days * 86_400_000) return false

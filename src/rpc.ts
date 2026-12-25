@@ -60,8 +60,22 @@ const Result = {
 
 const Job = {
   type: "object",
-  properties: { state: { type: "string" }, ok: { type: "boolean" }, error: nullable("string") },
+  properties: { state: { type: "string" }, ok: { type: "boolean" }, error: nullable("string"), restart: { type: "boolean" } },
   required: ["state", "ok", "error"],
+  additionalProperties: false,
+} as const
+
+const NpmHit = {
+  type: "object",
+  properties: {
+    name: { type: "string" },
+    version: nullable("string"),
+    description: { type: "string" },
+    repo: nullable("string"),
+    tuiOnly: { type: "boolean" },
+    installed: { type: "boolean" },
+  },
+  required: ["name", "version", "description", "repo", "tuiOnly", "installed"],
   additionalProperties: false,
 } as const
 
@@ -248,6 +262,20 @@ export const Market = Rpc.define({
         additionalProperties: false,
       },
       output: Result,
+    },
+    npmSearch: {
+      input: {
+        type: "object",
+        properties: { query: { type: "string" }, limit: { type: "number" } },
+        required: ["query", "limit"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { items: { type: "array", items: NpmHit } },
+        required: ["items"],
+        additionalProperties: false,
+      },
     },
     job: { input: Name, output: Job },
   },

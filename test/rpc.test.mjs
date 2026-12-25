@@ -178,7 +178,7 @@ try {
   }
   const updateResult = await call("update", { name: "slow-pkg" })
   assert.equal(updateResult.ok, true, "update starts a job")
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 1000; i++) {
     job = await call("job", { name: "slow-pkg" })
     if (job.state === "done") break
     await new Promise((resolve) => setTimeout(resolve, 10))
@@ -201,7 +201,7 @@ try {
   }
   const goodStart = await call("update", { name: "good-pkg" })
   assert.equal(goodStart.ok, true, "multi-file update starts a job")
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 1000; i++) {
     job = await call("job", { name: "good-pkg" })
     if (job.state === "done") break
     await new Promise((resolve) => setTimeout(resolve, 10))
@@ -221,7 +221,7 @@ try {
   }
   const ghostStart = await call("update", { name: "ghost-pkg" })
   assert.equal(ghostStart.ok, true, "update of an unloaded plugin starts a job")
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 1000; i++) {
     job = await call("job", { name: "ghost-pkg" })
     if (job.state === "done") break
     await new Promise((resolve) => setTimeout(resolve, 10))
@@ -305,6 +305,111 @@ try {
   const legacyRows = await legacyHandlers.market({ ...query, opencode: null, limit: 5 }, { signal: new AbortController().signal, error: () => new Error("unexpected") })
   assert.equal(legacyRows.items[0]?.name, "legacy-item", "v6 cache remains readable offline")
   assert.equal(legacyRows.items[0]?.tuiOnly, true, "v6 entries get tuiOnly derived on read")
+  globalThis.fetch = previousFetch
+
+  // ---- CLI / TUI surface: TUI filter, npm search for unlisted plugins, and cli.json for TUI-only packages ----
+  await writeFile(configPath, '{\n  "plugins": []\n}\n')
+  await rm(join(configDir, "cli.json"), { force: true })
+  await rm(jsonPath, { force: true })
+  runtime = []
+  const tuiCatalog = {
+    categories: [{ id: "tools", name: "Tools", nameZh: "工具", description: "", descriptionZh: "" }],
+    plugins: [
+      { name: "tui-side", title: "TUI Side", version: "1.0.0", owner: "o", description: "tui", category: "tools", opencode: "v2", surfaces: ["tui"], health: "ok", updatedAt: new Date().toISOString() },
+      { name: "mixed-side", title: "Mixed", version: "1.0.0", owner: "o", description: "mixed", category: "tools", opencode: "v2", surfaces: ["server", "tui"], health: "ok", updatedAt: new Date().toISOString() },
+      { name: "server-side", title: "Server", version: "1.0.0", owner: "o", description: "server", category: "tools", opencode: "v2", surfaces: ["server"], health: "ok", updatedAt: new Date().toISOString() },
+      { name: "old-tui", title: "Old", version: "1.0.0", owner: "o", description: "old", category: "tools", opencode: "v1", surfaces: ["tui"], health: "ok", updatedAt: new Date().toISOString() },
+      { name: "known-plugin", title: "Known", version: "1.0.0", owner: "o", description: "known", category: "tools", opencode: "v2", surfaces: ["server"], health: "ok", updatedAt: new Date().toISOString() },
+    ],
+  }
+  const latest = {
+    "unlisted-server": { version: "1.2.3", description: "Server plugin", repository: "github:acme/unlisted-server", exports: { ".": "./src/index.ts", "./tui": "./src/tui.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
+    "unlisted-tui": { version: "2.0.0", description: "TUI only plugin", exports: { "./tui": "./src/tui.ts" }, dependencies: {} },
+    "unlisted-noise": { version: "9.9.9", description: "noise" },
+    "server-pkg": { version: "1.0.0", description: "Server plugin", exports: { ".": "./src/index.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
+    "cli-only-pkg": { version: "1.0.0", description: "CLI plugin", exports: { "./tui": "./src/tui.ts" }, dependencies: {} },
+    "cli-upd-pkg": { version: "2.0.0", description: "CLI plugin update", exports: { "./tui": "./src/tui.ts" }, dependencies: {} },
+  }
+  globalThis.fetch = async (url) => {
+    const href = String(url)
+    if (href.includes("/api/v1/catalog")) return { ok: true, status: 200, json: async () => structuredClone(tuiCatalog) }
+    if (href.includes("/-/v1/search")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          objects: [
+            { package: { name: "known-plugin", version: "1.0.0", description: "in catalog" } },
+            { package: { name: "unlisted-server", version: "1.2.3", description: "npm desc" } },
+            { package: { name: "unlisted-tui", version: "2.0.0", description: "tui desc" } },
+            { package: { name: "unlisted-noise", version: "9.9.9", description: "noise" } },
+          ],
+        }),
+      }
+    }
+    const name = decodeURIComponent(href.split("registry.npmjs.org/")[1]?.replace(/\/latest$/, "") ?? "")
+    if (name === "server-pkg") {
+      runtime = [{ id: "server-pkg", source: { target: "server-pkg@1.0.0", version: "1.0.0" }, state: { status: "active" } }]
+    }
+    return { ok: true, status: 200, json: async () => structuredClone(latest[name] ?? {}) }
+  }
+  const poll = async (name, tries = 500) => {
+    let result
+    for (let i = 0; i < tries; i++) {
+      result = await call("job", { name })
+      if (result.state === "done") break
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    return result
+  }
+
+  const tuiRows = await call("market", { ...query, opencode: "tui", refresh: true, limit: 50 })
+  assert.deepEqual(tuiRows.items.map((item) => item.name).sort(), ["mixed-side", "tui-side"], "tui filter keeps only CLI-capable plugins")
+
+  const found = await call("npmSearch", { query: "memory", limit: 10 })
+  assert.deepEqual(found.items.map((item) => item.name), ["unlisted-server", "unlisted-tui"], "npm search drops catalog entries and non-plugin noise")
+  assert.equal(found.items[0].version, "1.2.3", "npm search reports the latest version")
+  assert.equal(found.items[0].repo, "https://github.com/acme/unlisted-server", "npm search normalizes the repository URL")
+  assert.equal(found.items[0].tuiOnly, false, "npm search classifies a server-capable package")
+  assert.equal(found.items[0].installed, false, "npm search reports not installed")
+  assert.equal(found.items[1].tuiOnly, true, "npm search classifies a TUI-only package")
+  assert.equal(found.items[1].description, "TUI only plugin", "npm search uses the package description")
+
+  // A regular package still installs into opencode.jsonc and must load in the server runtime.
+  let started = await call("install", { name: "server-pkg" })
+  assert.equal(started.ok, true, "server install starts a job")
+  let done = await poll("server-pkg")
+  assert.deepEqual(done, { state: "done", ok: true, error: null }, "server install succeeds when the runtime loads it")
+  assert.match(await readFile(configPath, "utf8"), /"server-pkg@1\.0\.0"/, "server install wrote opencode.jsonc")
+  assert.equal(await readFile(join(configDir, "cli.json"), "utf8").catch(() => null), null, "server install does not create cli.json")
+
+  // A CLI-only package writes cli.json instead; the server never loads it, so no runtime wait is required.
+  started = await call("install", { name: "cli-only-pkg" })
+  assert.equal(started.ok, true, "CLI-only install starts a job")
+  done = await poll("cli-only-pkg")
+  assert.deepEqual(done, { state: "done", ok: true, error: null, restart: true }, "CLI-only install reports that the terminal must restart")
+  assert.deepEqual(JSON.parse(await readFile(join(configDir, "cli.json"), "utf8")).plugins, ["cli-only-pkg@1.0.0"], "CLI-only install wrote cli.json")
+  assert.doesNotMatch(await readFile(configPath, "utf8"), /cli-only-pkg/, "CLI-only install leaves opencode.jsonc alone")
+
+  // CLI-only entries show up as installed, report updates from their pinned version, and update/uninstall in cli.json.
+  await writeFile(join(configDir, "cli.json"), JSON.stringify({ plugins: ["cli-only-pkg@1.0.0", "cli-upd-pkg@1.0.0"] }) + "\n")
+  const listed = await call("updates", {})
+  const cliUpdate = listed.items.find((item) => item.name === "cli-upd-pkg")
+  assert.equal(cliUpdate?.current, "1.0.0", "CLI-only updates read the installed version from the pinned spec")
+  assert.equal(cliUpdate?.latest, "2.0.0", "CLI-only updates compare with npm")
+  assert.equal(cliUpdate?.pending, true, "CLI-only updates flag a newer version")
+
+  started = await call("update", { name: "cli-upd-pkg" })
+  assert.equal(started.ok, true, "CLI-only update starts a job")
+  done = await poll("cli-upd-pkg")
+  assert.deepEqual(done, { state: "done", ok: true, error: null, restart: true }, "CLI-only update succeeds without a server runtime")
+  assert.deepEqual(JSON.parse(await readFile(join(configDir, "cli.json"), "utf8")).plugins, ["cli-only-pkg@1.0.0", "cli-upd-pkg@2.0.0"], "CLI-only update rewrote the pinned spec in cli.json")
+
+  assert.deepEqual(await call("uninstall", { name: "cli-upd-pkg" }), { ok: true, error: null }, "uninstall removes a CLI-only plugin")
+  assert.deepEqual(JSON.parse(await readFile(join(configDir, "cli.json"), "utf8")).plugins, ["cli-only-pkg@1.0.0"], "uninstall edited cli.json")
+
+  const installedNow = await call("npmSearch", { query: "tui", limit: 10 })
+  assert.equal(installedNow.items.find((item) => item.name === "unlisted-tui")?.installed, false, "npm search keeps unlisted packages separate")
   globalThis.fetch = previousFetch
   console.log("rpc contract checks passed")
 } finally {

@@ -3,9 +3,9 @@
 [![npm](https://img.shields.io/npm/v/opencode-plugin-market)](https://www.npmjs.com/package/opencode-plugin-market)
 [![license](https://img.shields.io/npm/l/opencode-plugin-market)](LICENSE)
 
-**A plugin marketplace inside the OpenCode desktop app.** Browse 3,600+ plugins, search them, filter them, install or remove them, and turn any of them on or off from the conversation, without leaving the app or editing a config file. The whole page is in English or Chinese, following the app's interface language.
+**A plugin marketplace inside the OpenCode desktop app and terminal CLI.** Browse 3,600+ plugins, search them, filter them, install or remove them, and turn any of them on or off from the conversation, without leaving the app or editing a config file. The desktop page is in English or Chinese, following the app's interface language; the CLI dialog follows the terminal locale (`LANG`).
 
-The desktop app can list what you already have, but there is no way to *discover* plugins: no catalog, no search, no install button. This adds that page under **Settings › Plugin Market**, plus a switch icon in the session header that reaches the plugins the market itself cannot list, such as ones loaded from a local directory.
+The desktop app can list what you already have, but there is no way to *discover* plugins: no catalog, no search, no install button. This adds that page under **Settings › Plugin Market**, a switch icon in the session header that reaches the plugins the market itself cannot list, and a `/market` dialog in the OpenCode CLI terminal.
 
 ## Install
 
@@ -13,10 +13,10 @@ Check your OpenCode Desktop version first — the GUI formats are not compatible
 
 | OpenCode Desktop | Install | GUI format |
 | --- | --- | --- |
-| 2.6.4 or newer | `opencode plugin add opencode-plugin-market` (0.6.0+) | PsychoScript `plugin.toml` |
+| 2.6.4 or newer | `opencode plugin add opencode-plugin-market` (0.7.0+) | PsychoScript `plugin.toml` |
 | older than 2.6.4 | `opencode plugin add opencode-plugin-market@0.5.5` | legacy Electron `.cjs` |
 
-0.6.0 requires the PsychoScript GUI introduced around OpenCode 2.6; older hosts cannot load its Settings page, header icon or Toggle dialog. 0.5.5 is the last release with the legacy GUI. The plugin version is independent of the OpenCode version number.
+0.7.0 requires the PsychoScript GUI introduced around OpenCode 2.6; older hosts cannot load its Settings page, header icon or Toggle dialog. 0.5.5 is the last release with the legacy GUI. The plugin version is independent of the OpenCode version number.
 
 Open **Settings › Plugin Market**. The catalog loads on first open and is cached for 12 hours.
 
@@ -34,16 +34,30 @@ Open **Settings › Plugin Market**. The catalog loads on first open and is cach
 - **Insert a skill** into the prompt from the same list: click one and `@skill-id` is appended and focused.
 - The header icon can be hidden in **Settings › Plugin Market** (it is on by default) and reached through the command palette instead.
 
+## Terminal (CLI)
+
+The package also exposes a `./tui` part, picked up automatically by the OpenCode CLI when the package is in your `plugins`. In the terminal run `/market` (or pick **Plugin Market** in the command palette):
+
+- **Browse** TUI-compatible plugins: API v2/`both` with a `tui` surface, including terminal-only plugins the desktop filter hides. The list has the same fuzzy search as the desktop page.
+- **Installed & updates** lists installed catalog plugins, checks npm, and lets you update or uninstall them.
+- **Search npm (unlisted)** looks at npm packages OpenDock has not listed, keeps only packages that declare an OpenCode plugin surface, and lets you install one after the same confirmation.
+- **Install by package name** installs any npm plugin directly, catalogued or not.
+- **Refresh** bypasses the 12-hour catalog cache.
+
+Terminal-only plugins (a package whose `exports` has only `./tui`) are written to `cli.json` rather than `opencode.jsonc`, because OpenCode's server never loads them. They take effect the next time the terminal UI starts. Plugins with a server part still go to `opencode.jsonc` and are verified in the running server.
+
 ## Requirements
 
-- OpenCode Desktop 2.6.4 or newer for 0.6.0 (the GUI is a PsychoScript `plugin.toml` plugin, contract 1.22; Electron `.cjs` bundles no longer load). On older releases, pin `opencode-plugin-market@0.5.5`.
-- Network access to `www.opendock.net` for a fresh catalog; the last cached catalog keeps working offline.
+- OpenCode Desktop 2.6.4 or newer for 0.7.0 (the GUI is a PsychoScript `plugin.toml` plugin, contract 1.22; Electron `.cjs` bundles no longer load). On older releases, pin `opencode-plugin-market@0.5.5`.
+- OpenCode CLI 2.6+ for the `/market` terminal dialog (`exports["./tui"]`).
+- Network access to `www.opendock.net` for a fresh catalog and `registry.npmjs.org` for npm search; the last cached catalog keeps working offline.
 
 ## Notes
 
 - The catalog is OpenDock's public API, `https://www.opendock.net/api/v1/catalog` — requested once per language, so names, descriptions and category labels read in whichever language the app is set to. It is cached for 12 hours, a stale copy is used when the API is unreachable, and the refresh button bypasses both caches to fetch it immediately.
 - This used to read `src/data/plugins.json` in the OpenDock repo. That file stopped being refreshed on 2026-11-29 while the site kept moving, so the page disagreed with opendock.net about versions and categories. The API is the live one.
-- **Installing a plugin runs third-party code inside your OpenCode server, with your privileges.** Nothing in this catalog is reviewed. Every install asks for confirmation, naming the package, the registry and the file it writes.
+- **Installing a plugin runs third-party code inside your OpenCode server, with your privileges.** Nothing in this catalog is reviewed, and plugins found through npm search are not even listed there. Every install asks for confirmation, naming the package, the registry and the file it writes.
+- A plugin found through npm search must depend on an OpenCode package (`@opencode/plugin`, `@opencode-ai/plugin`, …) or export `./tui`/`./gui-experimental` to be shown; a keyword alone is not enough. Search results are capped at 25 and limited to the top npm matches for the query.
 - The plugin only calls the `opencode plugin` CLI to download a package, exactly the command you would type. The CLI runs against a temporary copy of your config, so files it writes cannot touch the live `opencode.jsonc`/`opencode.json`; the plugin edits the real file itself, because the CLI otherwise edits `opencode.json` even when the app reads `opencode.jsonc` and ends up loading the plugin twice.
 - Installs and updates pin the exact version npm publishes, e.g. `@scope/name@1.2.3`. A bare spec is resolved through this machine's npm mirror, whose `latest` can lag behind npmjs by hours — which is what made an update look finished while the old version kept loading.
 - This package now includes what `opencode-plugin-toggle` did. Having both installed shows two header icons, and the older package is deprecated; remove it from your `plugins` array.
@@ -51,7 +65,7 @@ Open **Settings › Plugin Market**. The catalog loads on first open and is cach
 
 ## Development
 
-The GUI half is plain CommonJS (no build step): `gui/plugin.toml` plus `gui/init.js`, `gui/market.js`, `gui/toggle.js`, catalogs in `gui/locales/`, the icon in `gui/icons/logo.svg`. The server half lives in `src/` and exposes RPC under `plugin-market`.
+The GUI half is plain CommonJS (no build step): `gui/plugin.toml` plus `gui/init.js`, `gui/market.js`, `gui/toggle.js`, catalogs in `gui/locales/`, the icon in `gui/icons/logo.svg`. The terminal half is `src/tui.ts` (native dialogs only, no JSX build). The server half lives in `src/` and exposes RPC under `plugin-market`.
 
 ```sh
 npm test
@@ -65,8 +79,8 @@ Publishing is done by hand, so the tarball on npm is exactly what the tag points
 
 ```sh
 npm test
-git commit -am "…" && git tag -a v0.6.0 -m "0.6.0"
-git push origin main v0.6.0
+git commit -am "…" && git tag -a v0.7.0 -m "0.7.0"
+git push origin main v0.7.0
 npm publish --access public --registry=https://registry.npmjs.org
 ```
 

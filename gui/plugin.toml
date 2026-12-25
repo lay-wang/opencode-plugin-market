@@ -1,8 +1,8 @@
 id = "plugin-market"
 name = "Plugin Market"
-version = "0.6.0"
+version = "0.7.0"
 contract = "1.22"
-description = "Plugin marketplace for the OpenCode desktop app: search the OpenDock catalog, install, update and remove plugins, and turn them on or off from the conversation."
+description = "Plugin marketplace for OpenCode desktop and CLI: search the OpenDock catalog, install, update and remove plugins, and turn them on or off without editing config."
 entry = "init.js"
 capabilities = ["server-rpc"]
 

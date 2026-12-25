@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { Market } from "./rpc.ts"
-import { addEntry, bareSpec, cacheSlot, core, desktop, localSpec, matches, newer, pairDisabled, pluginsOf, removeEntry, samePackage, search, sortRows } from "./logic.ts"
+import { addEntry, bareSpec, cacheSlot, core, desktop, localSpec, matches, newer, pairDisabled, pluginsOf, removeEntry, samePackage, search, sortRows, tuiOnlyExports } from "./logic.ts"
 import type { Filters, SortDir, SortField } from "./logic.ts"
 import fs from "node:fs/promises"
 import { spawn } from "node:child_process"
@@ -11,12 +11,15 @@ const SELF = "plugin-market"
 // The site is database-backed now and serves its catalog from here. The repo's src/data/plugins.json that this used
 // to read stopped being refreshed on 2026-11-29, so it still called every package by its old version and category.
 const CATALOG = "https://www.opendock.net/api/v1/catalog"
+const NPM_SEARCH = "https://registry.npmjs.org/-/v1/search"
 const CACHE_MS = 12 * 60 * 60 * 1000
 // Bump when the shape of a cached entry changes, so an old cache is refetched instead of read.
 const CACHE_V = 7
 
 const configDir = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "opencode")
 const cachePath = join(configDir, SELF, ".catalog.json")
+// CLI-only (TUI) plugins are listed here instead of opencode.jsonc, as OpenCode loads them in the terminal client.
+const cliPath = join(configDir, "cli.json")
 
 type Entry = {
   name: string
@@ -150,11 +153,41 @@ async function writeTarget(): Promise<string> {
   return paths[0]
 }
 
+/** A TUI-only plugin has nowhere else to be listed; create cli.json when the user has none yet. */
+async function cliTarget(): Promise<string> {
+  try {
+    await fs.access(cliPath)
+  } catch {
+    await fs.writeFile(cliPath, `${JSON.stringify({ $schema: "https://opencode.ai/v2/cli.json", plugins: [] }, null, 2)}\n`)
+  }
+  return cliPath
+}
+
+/** The strings an entries array lists, accepting both plain specs and `{ package }` objects. */
+function entrySpecs(src: string): string[] {
+  return pluginsOf(src)
+    .map((entry) =>
+      typeof entry === "string"
+        ? entry
+        : typeof (entry as { package?: unknown })?.package === "string"
+          ? (entry as { package: string }).package
+          : "",
+    )
+    .filter(Boolean)
+}
+
 type SavedConfig = { path: string; src: string }
 
-async function readConfigs(): Promise<SavedConfig[]> {
+async function readConfigs(includeCli = false): Promise<SavedConfig[]> {
   const saved: SavedConfig[] = []
-  for (const path of await configPaths()) saved.push({ path, src: await fs.readFile(path, "utf8") })
+  const paths = await configPaths()
+  if (includeCli) {
+    try {
+      await fs.access(cliPath)
+      paths.push(cliPath)
+    } catch {}
+  }
+  for (const path of paths) saved.push({ path, src: await fs.readFile(path, "utf8") })
   return saved
 }
 
@@ -203,8 +236,18 @@ async function fileListing(id: string): Promise<string> {
 
 /* ---------- npm versions ---------- */
 
-const latestCache = new Map<string, { at: number; version: string | null; repo: string | null }>()
+type NpmMeta = { version: string | null; repo: string | null; tuiOnly: boolean; plugin: boolean; description: string }
+
+const latestCache = new Map<string, NpmMeta & { at: number }>()
 const LATEST_MS = 10 * 60 * 1000
+
+/** The version pinned in a spec (`name@1.2.3`), or null for a bare or non-npm spec. */
+const specVersion = (spec: string): string | null => {
+  const name = bareSpec(spec)
+  if (!name || localSpec(name)) return null
+  const rest = spec.slice(name.length)
+  return rest.startsWith("@") ? rest.slice(1) : null
+}
 
 /** `repository` from npm comes as a shorthand, a git URL or an object, depending on the package. */
 const repoUrl = (value: unknown): string | null => {
@@ -214,20 +257,36 @@ const repoUrl = (value: unknown): string | null => {
   return match ? `https://github.com/${match[1].replace(/\.git$/, "")}` : null
 }
 
-async function npmInfo(name: string): Promise<{ version: string | null; repo: string | null }> {
+async function npmInfo(name: string): Promise<NpmMeta> {
   const hit = latestCache.get(name)
   if (hit && Date.now() - hit.at < LATEST_MS) return hit
   let version: string | null = null
   let repo: string | null = null
+  let tuiOnly = false
+  let plugin = false
+  let description = ""
   try {
     const res = await fetch(`https://registry.npmjs.org/${name.replace("/", "%2F")}/latest`, { signal: AbortSignal.timeout(5000) })
     if (res.ok) {
-      const body = (await res.json()) as { version?: unknown; repository?: unknown }
+      const body = (await res.json()) as {
+        version?: unknown
+        repository?: unknown
+        exports?: unknown
+        dependencies?: Record<string, unknown>
+        peerDependencies?: Record<string, unknown>
+        description?: unknown
+      }
       if (typeof body.version === "string") version = body.version
       repo = repoUrl(body.repository)
+      tuiOnly = tuiOnlyExports(body.exports)
+      const deps = Object.keys({ ...body.dependencies, ...body.peerDependencies })
+      const ex = body.exports && typeof body.exports === "object" ? Object.keys(body.exports as object) : []
+      // A keyword alone does not make a package an OpenCode plugin; it must import an OpenCode package or export a plugin surface.
+      plugin = deps.some((dep) => dep.includes("opencode")) || ex.includes("./tui") || ex.includes("./gui-experimental")
+      if (typeof body.description === "string") description = body.description
     }
   } catch {}
-  const next = { at: Date.now(), version, repo }
+  const next = { at: Date.now(), version, repo, tuiOnly, plugin, description }
   // Only a real answer is cached; a temporary lookup failure should be retried on the next check.
   if (version) latestCache.set(name, next)
   return next
@@ -291,10 +350,10 @@ async function downloadCatalog(): Promise<Catalog> {
   try {
     const en = await readLocale("en")
     // The second language is a nicety: an English page still reads, a missing one only loses the Chinese copy.
-    const zh = await readLocale("zh").catch(() => undefined)
-    const named = new Map((zh?.plugins ?? []).map((entry) => [String(entry.name ?? ""), entry]))
-    const labelEn = new Map((en.categories ?? []).map((item) => [String(item.id ?? ""), String(item.name ?? "")]))
-    const labelZh = new Map((zh?.categories ?? []).map((item) => [String(item.id ?? ""), String(item.name ?? "")]))
+    const zh: Payload | undefined = await readLocale("zh").catch(() => undefined)
+    const named = new Map((zh?.plugins ?? []).map((entry): [string, Record<string, unknown>] => [String(entry.name ?? ""), entry]))
+    const labelEn = new Map((en.categories ?? []).map((item): [string, string] => [String(item.id ?? ""), String(item.name ?? "")]))
+    const labelZh = new Map((zh?.categories ?? []).map((item): [string, string] => [String(item.id ?? ""), String(item.name ?? "")]))
     const items: Entry[] = (en.plugins ?? []).map((entry) => {
       const name = String(entry.name ?? "")
       const category = String(entry.category ?? "")
@@ -423,22 +482,23 @@ export default Plugin.define({
       return (Array.isArray(listed) ? listed : ((listed as { data?: unknown[] })?.data ?? [])) as Runtime[]
     }
 
-    /** Every configured spec, from both files: an entry the CLI wrote to `opencode.json` is just as installed. */
-    const specs = async (): Promise<string[]> => {
+    const specsFrom = async (paths: string[]): Promise<string[]> => {
       const out: string[] = []
-      for (const path of await configPaths()) {
-        for (const entry of pluginsOf(await fs.readFile(path, "utf8"))) {
-          const spec =
-            typeof entry === "string"
-              ? entry
-              : typeof (entry as { package?: unknown })?.package === "string"
-                ? (entry as { package: string }).package
-                : ""
-          if (spec && !out.includes(spec)) out.push(spec)
+      for (const path of paths) {
+        let src = ""
+        try {
+          src = await fs.readFile(path, "utf8")
+        } catch {
+          continue
         }
+        for (const spec of entrySpecs(src)) if (!out.includes(spec)) out.push(spec)
       }
       return out
     }
+
+    /** Every configured spec: the two server files plus the CLI list, whose packages are just as installed. */
+    const specs = async (): Promise<string[]> => specsFrom([...(await configPaths()), cliPath])
+    const serverSpecs = async (): Promise<string[]> => specsFrom(await configPaths())
 
     const find = (runtime: Runtime[], spec: string) =>
       runtime.find((plugin) => {
@@ -545,11 +605,14 @@ export default Plugin.define({
         if (!/^(@[\w.-]+\/)?[\w.-]+$/.test(input.name)) throw new Error("err.badName")
         // Pin the version npm publishes. A bare spec is resolved through this machine's npm mirror at load time, and
         // that mirror's `latest` lags behind npmjs, which is how an update could look done and change nothing.
-        const { version } = await npmInfo(input.name)
+        const { version, tuiOnly } = await npmInfo(input.name)
         if (!version) throw new Error("err.noLatest")
         const spec = `${input.name}@${version}`
         await download(["plugin", "add", spec])
-        await patchConfig(await writeTarget(), (src) => (pluginsOf(src).includes(spec) ? src : addEntry(src, spec)), (before) => [...before, spec])
+        // A package that exports only `./tui` is a CLI plugin: OpenCode loads it from cli.json, never from the server.
+        const target = tuiOnly ? await cliTarget() : await writeTarget()
+        await patchConfig(target, (src) => (pluginsOf(src).includes(spec) ? src : addEntry(src, spec)), (before) => [...before, spec])
+        if (tuiOnly) return { ok: true, error: null, restart: true }
         if (!(await settle(input.name, true, 90_000))) return { ok: false, error: "err.notLoaded" }
         // An installed plugin can still be broken; say so now rather than leaving a silently dead row.
         const loaded = find(await list(), input.name)
@@ -565,7 +628,7 @@ export default Plugin.define({
       const written = new Map<string, string>()
       let saved: SavedConfig[] = []
       try {
-        saved = await readConfigs()
+        saved = await readConfigs(true)
         let lastSpec = ""
         let removed = false
         for (const item of saved) {
@@ -603,11 +666,53 @@ export default Plugin.define({
           .map((spec) => ({ spec, name: bareSpec(spec) }))
           .filter(({ name }) => name && !localSpec(name))
           .map(async ({ spec, name }) => {
-            const current = (find(runtime, spec)?.source.version as string | undefined) ?? null
+            // CLI-only plugins never appear in the server runtime; their pinned spec says which version is installed.
+            const current = (find(runtime, spec)?.source.version as string | undefined) ?? specVersion(spec)
             const { version, repo } = await npmInfo(name)
             return { name, current, latest: version, repo, pending: Boolean(current && version && newer(version, current)) }
           }),
       )
+      return { items }
+    }
+
+    /** npm plugins the OpenDock catalog does not list; only packages that declare an OpenCode surface pass. */
+    const npmSearch = async (input: { query: string; limit: number }) => {
+      const query = input.query.trim()
+      const limit = Math.min(Math.max(Math.floor(input.limit) || 20, 1), 25)
+      const known = new Set<string>()
+      try {
+        for (const entry of (await readCatalog()).items) known.add(entry.name)
+      } catch {}
+      const text = query ? `${query} keywords:opencode-plugin` : "keywords:opencode-plugin"
+      const res = await fetch(`${NPM_SEARCH}?text=${encodeURIComponent(text)}&size=250`, { signal: AbortSignal.timeout(15_000) })
+      if (!res.ok) throw new Error(`err.npmSearchFailed HTTP ${res.status}`)
+      const body = (await res.json()) as { objects?: Array<{ package?: Record<string, unknown> }> }
+      const candidates = (body.objects ?? [])
+        .map((item) => item.package ?? {})
+        .filter((item) => typeof item.name === "string" && !known.has(item.name as string))
+        .slice(0, 60)
+      const installed = new Set((await specs()).filter((spec) => !spec.startsWith("-")).map(bareSpec))
+      const items: Array<{ name: string; version: string | null; description: string; repo: string | null; tuiOnly: boolean; installed: boolean }> = []
+      // Validate in batches: a keyword alone does not prove the package is an OpenCode plugin.
+      for (let i = 0; i < candidates.length && items.length < limit; i += 8) {
+        const batch = candidates.slice(i, i + 8)
+        const checked = await Promise.all(
+          batch.map(async (item) => {
+            const name = item.name as string
+            const meta = await npmInfo(name)
+            if (!meta.version || !meta.plugin) return null
+            return {
+              name,
+              version: meta.version,
+              description: meta.description || String(item.description ?? ""),
+              repo: meta.repo,
+              tuiOnly: meta.tuiOnly,
+              installed: [...installed].some((spec) => samePackage(spec, name)),
+            }
+          }),
+        )
+        for (const hit of checked) if (hit && items.length < limit && !items.some((existing) => existing.name === hit.name)) items.push(hit)
+      }
       return { items }
     }
 
@@ -616,7 +721,7 @@ export default Plugin.define({
       let saved: SavedConfig[] = []
       try {
         if (!/^(@[\w.-]+\/)?[\w.-]+$/.test(input.name)) throw new Error("err.badName")
-        saved = await readConfigs()
+        saved = await readConfigs(true)
         const sources = saved
           .map((item) => ({
             path: item.path,
@@ -630,7 +735,7 @@ export default Plugin.define({
         const before = (find(await list(), spec)?.source.version as string | undefined) ?? null
         // The CLI's own `update` trusts the mirror's `latest` and so finds nothing; the version to move to is the one
         // npmjs publishes, and asking for it by number is what makes the download happen.
-        const { version } = await npmInfo(input.name)
+        const { version, tuiOnly } = await npmInfo(input.name)
         if (!version) throw new Error("err.noLatest")
         const next = `${input.name}@${version}`
         if (sources.every((item) => item.specs.every((entry) => entry === next))) throw new Error("err.alreadyCurrent")
@@ -649,6 +754,8 @@ export default Plugin.define({
             (beforeEntries) => [...item.specs.reduce((entries, old) => removeOne(entries, old), beforeEntries), next],
           )
         }
+        // A CLI-only plugin is never loaded by the server, so the config edit is the whole update.
+        if (tuiOnly) return { ok: true, error: null, restart: true }
         const after = await waitVersion(next, before, 20_000)
         const loaded = find(await list(), input.name)
         if (loaded && loaded.state.status !== "active") {
@@ -693,7 +800,7 @@ export default Plugin.define({
      * This is the list the market's Discover/Installed tabs cannot show, because those only know catalog packages.
      */
     const toggles = async () => {
-      const raw = (await specs()).slice()
+      const raw = (await serverSpecs()).slice()
 
       const runtime = await list()
       // A disabled plugin has no runtime entry, so its "-id" line is the only link to it.
@@ -864,16 +971,19 @@ export default Plugin.define({
 
     // A cold npm install runs for minutes, longer than the page waits on one call. Those two operations start a job
     // and return at once; the page polls `job` until it settles.
-    type Job = { state: "running" | "done" | "missing"; ok: boolean; error: string | null }
+    type Job = { state: "running" | "done" | "missing"; ok: boolean; error: string | null; restart?: boolean }
     const jobs = new Map<string, Job>()
-    const startJob = (run: (input: { name: string }) => Promise<{ ok: boolean; error: string | null }>) =>
+    const startJob = (run: (input: { name: string }) => Promise<{ ok: boolean; error: string | null; restart?: boolean }>) =>
       async (input: { name: string }) => {
         if (mutating) return busy
         mutating = true
         jobs.set(input.name, { state: "running", ok: false, error: null })
         void run(input)
           .catch((error) => ({ ok: false, error: error instanceof Error ? error.message : String(error) }))
-          .then((result) => jobs.set(input.name, { state: "done", ok: result.ok, error: result.error }))
+          .then((result) => {
+            const restart = "restart" in result && result.restart
+            jobs.set(input.name, { state: "done", ok: result.ok, error: result.error, ...(restart ? { restart: true } : {}) })
+          })
           .finally(() => {
             mutating = false
           })
@@ -890,6 +1000,7 @@ export default Plugin.define({
       update: startJob(update),
       setEnabled: once(setEnabled, busy),
       removeSpec: once(removeSpec, busy),
+      npmSearch,
       job,
     })
   },
