@@ -512,7 +512,8 @@ export function search<T extends Searchable>(items: T[], query: string): T[] {
   if (scored.length) {
     return scored.sort(bySearchScore).map((hit) => hit.item)
   }
-  if (needle.length < 2) return []
+  // Short queries have too many accidental fuzzy matches (for example `gi` hit 2,625 of 4,103 entries).
+  if (needle.length < 3) return []
   const fuse = new Fuse(items, {
     keys: [
       { name: "title", weight: 3 },
@@ -531,6 +532,7 @@ export function search<T extends Searchable>(items: T[], query: string): T[] {
     .search(needle)
     .map((hit) => ({ item: hit.item, score: (1 - (hit.score ?? 1)) * qualityFactor(hit.item) }))
     .sort(bySearchScore)
+    .slice(0, 20)
     .map((hit) => hit.item)
 }
 

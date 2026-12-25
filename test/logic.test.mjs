@@ -72,6 +72,11 @@ const short = [
   quality("opencode-digit", "Digit", { description: "digital tools" }),
 ]
 assert.deepEqual(search(short, "git").map((item) => item.name), ["opencode-git"], "search: short query skips fuzzy noise")
+assert.deepEqual(search(catalog, "gi"), [], "search: two-letter query does not fall back to fuzzy matching")
+const manyTypo = Array.from({ length: 30 }, (_, index) =>
+  quality(`opencode-memory-${index}`, `Memory ${index}`, { description: "memory plugin" }),
+)
+assert.equal(search(manyTypo, "memori").length, 20, "search: fuzzy fallback is capped at 20 results")
 console.log("search: fuzzy, ranking, label and language checks passed")
 
 // The sort the page offers, and the windows behind the time filter.
