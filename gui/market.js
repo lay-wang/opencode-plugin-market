@@ -11,7 +11,6 @@ function registerMarket(ctx, shared) {
   const { changed, I18n, Server, Dialog, Store, System, Layout, header, listsStore } = shared
   const T = (key, args) => I18n.T(key, args)
   const editor = ctx.CreateEditor("")
-  const npmEditor = ctx.CreateEditor("")
 
   const state = {
     tab: "discover",
@@ -101,6 +100,7 @@ function registerMarket(ctx, shared) {
   }
 
   const load = async (append = false, refresh = false) => {
+    if (state.tab === "npm") return loadNpm()
     const mine = ++loadSeq
     if (append) state.more = true
     else state.loading = true
@@ -141,12 +141,33 @@ function registerMarket(ctx, shared) {
   let searchTimer
   editor.Changed.Connect(() => {
     clearTimeout(searchTimer)
-    searchTimer = setTimeout(() => void load(), 180)
+    searchTimer = setTimeout(() => void load(), state.tab === "npm" ? 450 : 180)
   })
   editor.Submitted.Connect(() => {
     clearTimeout(searchTimer)
     void load()
   })
+
+  // The npm tab: OpenDock-unlisted packages, searched by full text and ranked by downloads plus GitHub stars.
+  const loadNpm = async () => {
+    const mine = ++loadSeq
+    state.npm.loading = true
+    state.npm.error = null
+    if (state.started) changed.Fire()
+    try {
+      const next = await rpc(Server, "npmSearch", { query: editor.Text().trim(), limit: 20 })
+      if (mine !== loadSeq) return
+      state.npm.hits = next.items
+      state.npm.searched = true
+    } catch (error) {
+      if (mine === loadSeq) state.npm.error = errorText(messageOf(error), T)
+    } finally {
+      if (mine === loadSeq) {
+        state.npm.loading = false
+        changed.Fire()
+      }
+    }
+  }
 
   const refreshUpdates = async () => {
     try {
@@ -158,25 +179,6 @@ function registerMarket(ctx, shared) {
       changed.Fire()
     }
   }
-
-  // npm plugins OpenDock has not listed; searched explicitly because each query costs several registry requests.
-  const searchNpm = async () => {
-    if (state.npm.loading) return
-    state.npm.loading = true
-    state.npm.error = null
-    changed.Fire()
-    try {
-      const next = await rpc(Server, "npmSearch", { query: npmEditor.Text().trim(), limit: 20 })
-      state.npm.hits = next.items
-      state.npm.searched = true
-    } catch (error) {
-      state.npm.error = errorText(messageOf(error), T)
-    } finally {
-      state.npm.loading = false
-      changed.Fire()
-    }
-  }
-  npmEditor.Submitted.Connect(() => void searchNpm())
 
   // install and update run as server-side jobs because a cold npm download outlives one call; poll until it settles.
   const waitJob = async (name) => {
@@ -199,7 +201,7 @@ function registerMarket(ctx, shared) {
       const result = started.ok ? await waitJob(name) : started
       setResult(result)
       await refreshUpdates()
-      await load()
+      if (state.tab !== "npm") await load()
     } catch (error) {
       showError(error)
     } finally {
@@ -227,11 +229,15 @@ function registerMarket(ctx, shared) {
         : await rpc(Server, "uninstall", { name: entry.name })
       const result = install && started.ok ? await waitJob(entry.name) : started
       setResult(result)
-      if (result.ok) {
-        state.npm.hits = state.npm.hits.map((hit) => (hit.name === entry.name ? { ...hit, installed: install } : hit))
+      if (state.tab === "npm") {
+        if (result.ok) {
+          state.npm.hits = state.npm.hits.map((hit) => (hit.name === entry.name ? { ...hit, installed: install } : hit))
+        }
+        await refreshUpdates()
+      } else {
+        await load()
+        await refreshUpdates()
       }
-      await load()
-      await refreshUpdates()
     } catch (error) {
       showError(error)
     } finally {
@@ -259,6 +265,8 @@ function registerMarket(ctx, shared) {
   const switchTab = (next) => {
     if (next === state.tab) return
     state.tab = next
+    state.error = null
+    state.loadError = null
     void load()
   }
 
@@ -408,97 +416,6 @@ function registerMarket(ctx, shared) {
     },
   })
 
-  ctx.AddDialog({
-    id: "npm-search",
-    size: "large",
-    render: (view) => {
-      const locale = I18n.Locale().id
-      return view.Memo("npm-search", `${changed.Version()}:${npmEditor.Version()}:${locale}`, () => {
-        const np = state.npm
-        let body
-        if (np.loading) {
-          body = ui.box({ key: "npm-loading", w: "full", py: 24, align: "center", justify: "center" }, [ui.loader({})])
-        } else if (np.error) {
-          body = ui.text(np.error, { key: "npm-error", size: 13, color: "status-danger", wrap: true, w: "full" })
-        } else if (!np.searched) {
-          body = ui.text(T("cli.npmPrompt"), { key: "npm-hint", size: 13, color: "text-weak", wrap: true, w: "full", pad: 8 })
-        } else if (!np.hits.length) {
-          body = ui.text(T("cli.npmEmpty"), { key: "npm-empty", size: 13, color: "text-weak", wrap: true, w: "full", pad: 8 })
-        } else {
-          body = ui.col(
-            { key: "npm-results", w: "full", gap: 8 },
-            np.hits.map((hit) =>
-              ui.col(
-                {
-                  key: `npm-${hit.name}`,
-                  w: "full",
-                  gap: 6,
-                  pad: 10,
-                  radius: 8,
-                  border: "border-weak",
-                  borderWidth: 1,
-                  fill: "surface-1",
-                },
-                [
-                  ui.row({ gap: 6, align: "center", wrap: true }, [
-                    ui.text(hit.name, { size: 13, weight: "semibold", color: "text-strong", noWrap: true, truncate: true }),
-                    hit.version ? ui.text(`v${hit.version}`, { size: 11, color: "text-weaker" }) : null,
-                    hit.installed ? ui.text(`✓ ${T("installedBadge")}`, { size: 11, color: "status-success" }) : null,
-                    hit.tuiOnly ? ui.badge({ key: "npm-tui", text: T("tuiOnly"), variant: "warning" }) : null,
-                  ]),
-                  ui.text(hit.description || T("cli.npmSource"), {
-                    size: 12,
-                    lineHeight: 18,
-                    color: "text-weak",
-                    wrap: true,
-                    maxLines: 2,
-                    w: "full",
-                  }),
-                  ui.row({ gap: 6, align: "center", w: "full" }, [
-                    ui.text(T("cli.npmSource"), { size: 11, color: "text-weaker", grow: 1, noWrap: true, truncate: true }),
-                    ui.button({
-                      key: `npm-action-${hit.name}`,
-                      text: hit.installed ? T("uninstall") : T("install"),
-                      size: "small",
-                      variant: hit.installed ? "neutral" : "contrast",
-                      loading: state.busy === hit.name,
-                      onPress: () => pick({ ...hit, unlisted: true }),
-                    }),
-                  ]),
-                ],
-              ),
-            ),
-          )
-        }
-        return ui.frame({ key: "npm-search-root", w: "full", h: "full", pad: 16, gap: 12 }, [
-          ui.dialogHeader({ title: T("cli.searchNpm") }),
-          ui.row({ key: "npm-search-row", w: "full", gap: 8, align: "center" }, [
-            ui.field({
-              key: "npm-query",
-              editor: npmEditor,
-              w: "full",
-              grow: 1,
-              placeholder: T("npmSearchHint"),
-              icon: "magnifying-glass",
-              clearable: npmEditor.Text().length > 0,
-            }),
-            ui.button({
-              key: "npm-search-submit",
-              text: T("search"),
-              variant: "contrast",
-              loading: np.loading,
-              onPress: () => void searchNpm(),
-            }),
-          ]),
-          ui.col({ key: "npm-body", w: "full", grow: 1, gap: 10, scrollY: true }, [body]),
-          ui.row({ w: "full", gap: 8, align: "center", justify: "end" }, [
-            ui.button({ key: "npm-done", text: T("done"), variant: "neutral", onPress: () => Dialog.Close() }),
-          ]),
-        ])
-      })
-    },
-  })
-
   // --- page ---
 
   const tag = (key, text, variant) => ui.badge({ key, text, variant: variant || "neutral" })
@@ -588,6 +505,80 @@ function registerMarket(ctx, shared) {
     )
   }
 
+  const npmCard = (hit) => {
+    const repoLabel = hit.repo ? hit.repo.replace(/^https:\/\/github\.com\//i, "") : "npmjs.org"
+    return ui.col(
+      { key: `npm-card-${hit.name}`, w: "full", gap: 8, pad: 12, radius: 8, border: "border-weak", borderWidth: 1, fill: "surface-1" },
+      [
+        ui.box(
+          {
+            key: "title",
+            cursor: "pointer",
+            help: T("openNpm"),
+            w: "full",
+            onPress: () => System.OpenExternal(`https://www.npmjs.com/package/${hit.name}`),
+          },
+          [
+            ui.row({ gap: 6, align: "center", wrap: true }, [
+              ui.text(hit.name, { size: 14, weight: "semibold", color: "text-strong", noWrap: true, truncate: true }),
+              hit.version ? ui.text(`v${hit.version}`, { size: 11, color: "text-weaker" }) : null,
+              hit.installed ? ui.text(`✓ ${T("installedBadge")}`, { size: 11, color: "status-success" }) : null,
+            ]),
+          ],
+        ),
+        ui.text(`${repoLabel} · ↓${compact(hit.downloads)} · ★${compact(hit.stars)}`, {
+          size: 11,
+          color: "text-weaker",
+          noWrap: true,
+          truncate: true,
+          w: "full",
+        }),
+        ui.text(hit.description || T("cli.npmSource"), {
+          size: 12,
+          lineHeight: 18,
+          color: "text-weak",
+          wrap: true,
+          maxLines: 3,
+          grow: 1,
+          w: "full",
+        }),
+        ui.row({ gap: 4, wrap: true, align: "center", w: "full" }, [
+          tag("tag-npm", "npm"),
+          tag("tag-unlisted", T("npmUnlistedBadge"), "warning"),
+          hit.tuiOnly ? tag("tag-tui", T("tuiOnly"), "warning") : null,
+        ]),
+        ui.row({ gap: 6, align: "center", w: "full", mt: 2 }, [
+          ui.button({
+            key: "install",
+            text: hit.installed ? T("uninstall") : T("install"),
+            size: "small",
+            variant: hit.installed ? "neutral" : "contrast",
+            loading: state.busy === hit.name,
+            onPress: () => pick({ ...hit, unlisted: true }),
+          }),
+        ]),
+      ],
+    )
+  }
+
+  const npmNotice = () =>
+    ui.col(
+      { key: "npm-notice", w: "full", gap: 4, pad: 12, radius: 8, border: "border-weak", borderWidth: 1, fill: "surface-1" },
+      [
+        ui.text(T("npmNoticeTitle"), { size: 13, weight: "semibold", color: "text-strong" }),
+        ui.text(T("npmNoticeBody"), { size: 12, lineHeight: 18, color: "text-weak", wrap: true, w: "full" }),
+      ],
+    )
+
+  const npmContent = (narrow) => {
+    const np = state.npm
+    if (np.loading) return [ui.box({ key: "npm-loading", w: "full", py: 24, align: "center", justify: "center" }, [ui.loader({})])]
+    if (np.error) return [ui.text(np.error, { key: "npm-error", size: 13, color: "status-danger", wrap: true, w: "full" })]
+    if (!np.searched) return []
+    if (!np.hits.length) return [ui.text(T("cli.npmEmpty"), { key: "npm-empty", size: 13, color: "text-weak", pad: 16 })]
+    return [ui.col({ key: "npm-cards", w: "full", cols: narrow ? 1 : 2, gap: 10 }, np.hits.map((hit) => npmCard(hit)))]
+  }
+
   const renderPage = (view, narrow) => {
     const items = pending()
     const cats = state.categories
@@ -617,14 +608,22 @@ function registerMarket(ctx, shared) {
 
     return ui.col({ key: "market-page", w: "full", pad: 16, gap: 12 }, [
       ui.row({ key: "top", w: "full", gap: 8, align: "center", wrap: true }, [
-        ui.row({ gap: 6, align: "center", wrap: true, grow: 1 }, [
-          ui.text(T("source"), { size: 12, color: "text-weaker" }),
-          ui.box(
-            { cursor: "pointer", role: "link", onPress: () => System.OpenExternal("https://www.opendock.net/zh/plugins/") },
-            [ui.text("opendock.net", { size: 12, color: "text-interactive" })],
-          ),
-          ui.text(`${T("catalog")} ${state.at ? I18n.Date(state.at, "dateTime") : "-"}`, { size: 12, color: "text-weaker" }),
-        ]),
+        state.tab === "npm"
+          ? ui.row({ gap: 6, align: "center", wrap: true, grow: 1 }, [
+              ui.text(T("source"), { size: 12, color: "text-weaker" }),
+              ui.box(
+                { cursor: "pointer", role: "link", onPress: () => System.OpenExternal("https://www.npmjs.com/") },
+                [ui.text("npmjs.com", { size: 12, color: "text-interactive" })],
+              ),
+            ])
+          : ui.row({ gap: 6, align: "center", wrap: true, grow: 1 }, [
+              ui.text(T("source"), { size: 12, color: "text-weaker" }),
+              ui.box(
+                { cursor: "pointer", role: "link", onPress: () => System.OpenExternal("https://www.opendock.net/zh/plugins/") },
+                [ui.text("opendock.net", { size: 12, color: "text-interactive" })],
+              ),
+              ui.text(`${T("catalog")} ${state.at ? I18n.Date(state.at, "dateTime") : "-"}`, { size: 12, color: "text-weaker" }),
+            ]),
         ui.row({ key: "toggle-setting", gap: 6, align: "center", help: T("showToggleDesc") }, [
           ui.text(T("showToggle"), { size: 12, color: "text-weak" }),
           ui.switch({
@@ -654,8 +653,12 @@ function registerMarket(ctx, shared) {
           variant: "neutral",
           onPress: () => {
             state.error = null
-            void load(false, true)
-            void refreshUpdates()
+            if (state.tab === "npm") {
+              void loadNpm()
+            } else {
+              void load(false, true)
+              void refreshUpdates()
+            }
           },
         }),
       ]),
@@ -670,6 +673,7 @@ function registerMarket(ctx, shared) {
           { id: "installed", label: T("installedOnly"), badge: items.length ? String(items.length) : undefined },
           { id: "favorites", label: T("favorites"), badge: lists().favorites.length ? String(lists().favorites.length) : undefined },
           { id: "hidden", label: T("hiddenTab"), badge: lists().hidden.length ? String(lists().hidden.length) : undefined },
+          { id: "npm", label: T("npmTab") },
         ],
         onChange: (event) => switchTab(String(event.value)),
       }),
@@ -679,51 +683,47 @@ function registerMarket(ctx, shared) {
           editor,
           w: "full",
           grow: 1,
-          placeholder: T("searchHint"),
+          placeholder: state.tab === "npm" ? T("npmSearchHint") : T("searchHint"),
           icon: "magnifying-glass",
           clearable: editor.Text().length > 0,
         }),
-        ui.button({
-          key: "filters",
-          text: activeCount() ? `${T("filters")} (${activeCount()})` : T("filters"),
-          variant: activeCount() ? "contrast" : "neutral",
-          onPress: () => Dialog.Open("filters"),
-        }),
-        ui.button({
-          key: "npm-open",
-          text: T("cli.searchNpm"),
-          variant: "neutral",
-          onPress: () => {
-            Dialog.Open("npm-search")
-            if (!state.npm.searched && !state.npm.loading) void searchNpm()
-          },
-        }),
+        state.tab !== "npm"
+          ? ui.button({
+              key: "filters",
+              text: activeCount() ? `${T("filters")} (${activeCount()})` : T("filters"),
+              variant: activeCount() ? "contrast" : "neutral",
+              onPress: () => Dialog.Open("filters"),
+            })
+          : null,
       ]),
-      ui.row({ key: "chips", w: "full", gap: 6, align: "center", wrap: true }, [
-        ui.button({
-          key: "cat-all",
-          text: `${state.opencode === "v2" ? T("allCompatible") : T("allCategories")} (${compact(state.total)})`,
-          size: "small",
-          variant: state.category === null ? "contrast" : "neutral",
-          onPress: () => {
-            state.category = null
-            void load()
-          },
-        }),
-        ...cats.map((item) =>
-          ui.button({
-            key: `cat-${item.id}`,
-            text: labelOf(item),
-            size: "small",
-            variant: state.category === item.id ? "contrast" : "neutral",
-            onPress: () => {
-              state.category = state.category === item.id ? null : item.id
-              void load()
-            },
-          }),
-        ),
-      ]),
-      ...content,
+      state.tab !== "npm"
+        ? ui.row({ key: "chips", w: "full", gap: 6, align: "center", wrap: true }, [
+            ui.button({
+              key: "cat-all",
+              text: `${state.opencode === "v2" ? T("allCompatible") : T("allCategories")} (${compact(state.total)})`,
+              size: "small",
+              variant: state.category === null ? "contrast" : "neutral",
+              onPress: () => {
+                state.category = null
+                void load()
+              },
+            }),
+            ...cats.map((item) =>
+              ui.button({
+                key: `cat-${item.id}`,
+                text: labelOf(item),
+                size: "small",
+                variant: state.category === item.id ? "contrast" : "neutral",
+                onPress: () => {
+                  state.category = state.category === item.id ? null : item.id
+                  void load()
+                },
+              }),
+            ),
+          ])
+        : null,
+      state.tab === "npm" ? npmNotice() : null,
+      ...(state.tab === "npm" ? npmContent(narrow) : content),
       ui.col({ key: "shortcut-area", w: "full", gap: 8, mt: 12 }, [
         ui.divider({ w: "full" }),
         ui.row({ gap: 6, align: "center", wrap: true }, [

@@ -275,8 +275,8 @@ async function npmInfo(name: string): Promise<NpmMeta> {
       tuiOnly = tuiOnlyExports(body.exports)
       const deps = Object.keys({ ...body.dependencies, ...body.peerDependencies })
       const ex = body.exports && typeof body.exports === "object" ? Object.keys(body.exports as object) : []
-      // A keyword alone does not make a package an OpenCode plugin; it must import an OpenCode package or export a plugin surface.
-      plugin = deps.some((dep) => dep.includes("opencode")) || ex.includes("./tui") || ex.includes("./gui-experimental")
+      // A keyword alone does not make a package an OpenCode plugin; it must use the plugin API or export a plugin surface.
+      plugin = deps.includes("@opencode/plugin") || deps.includes("@opencode-ai/plugin") || ex.includes("./tui") || ex.includes("./gui-experimental")
       if (typeof body.description === "string") description = body.description
     }
   } catch {}
@@ -285,6 +285,39 @@ async function npmInfo(name: string): Promise<NpmMeta> {
   if (version) latestCache.set(name, next)
   return next
 }
+
+const starsCache = new Map<string, { at: number; stars: number; ok: boolean }>()
+const STARS_MS = 6 * 60 * 60 * 1000
+const STARS_FAIL_MS = 10 * 60 * 1000
+let starsPausedUntil = 0
+
+/** GitHub stars for a repository URL; cached so repeat searches do not spend the unauthenticated API budget again. */
+async function githubStars(repo: string | null): Promise<number> {
+  const slug = repo?.match(/^https:\/\/github\.com\/([^/]+\/[^/#]+)/i)?.[1]
+  if (!slug || Date.now() < starsPausedUntil) return 0
+  const hit = starsCache.get(slug)
+  if (hit && Date.now() - hit.at < (hit.ok ? STARS_MS : STARS_FAIL_MS)) return hit.stars
+  let stars = 0
+  let ok = false
+  try {
+    const res = await fetch(`https://api.github.com/repos/${slug}`, {
+      headers: { accept: "application/vnd.github+json", "user-agent": "opencode-plugin-market" },
+      signal: AbortSignal.timeout(5000),
+    })
+    if (res.status === 403 || res.status === 429) starsPausedUntil = Date.now() + STARS_FAIL_MS
+    if (res.ok) {
+      const body = (await res.json()) as { stargazers_count?: unknown }
+      if (typeof body.stargazers_count === "number") stars = body.stargazers_count
+      ok = true
+    }
+  } catch {}
+  starsCache.set(slug, { at: Date.now(), stars, ok })
+  return stars
+}
+
+/** A combined popularity rank: monthly npm downloads and GitHub stars, each on a log scale. */
+const npmRank = (item: { downloads: number; stars: number }) =>
+  Math.log10(item.downloads + 10) + Math.log10(item.stars + 10)
 
 /* ---------- catalog ---------- */
 
@@ -754,36 +787,66 @@ export default Plugin.define({
       try {
         for (const entry of (await readCatalog()).items) known.add(entry.name)
       } catch {}
-      const text = query ? `${query} keywords:opencode-plugin` : "keywords:opencode-plugin"
+      // Full-text search, not only the `opencode-plugin` keyword: keyword-only results are almost all catalogued already.
+      const text = query ? `${query} opencode plugin` : "opencode plugin"
       const res = await fetch(`${NPM_SEARCH}?text=${encodeURIComponent(text)}&size=250`, { signal: AbortSignal.timeout(15_000) })
       if (!res.ok) throw new Error(`err.npmSearchFailed HTTP ${res.status}`)
-      const body = (await res.json()) as { objects?: Array<{ package?: Record<string, unknown> }> }
-      const candidates = (body.objects ?? [])
-        .map((item) => item.package ?? {})
-        .filter((item) => typeof item.name === "string" && !known.has(item.name as string))
-        .slice(0, 60)
+      const body = (await res.json()) as {
+        objects?: Array<{ package?: Record<string, unknown>; downloads?: { monthly?: unknown } }>
+      }
+      const sdk = (name: string) =>
+        name === "opencode" || name === "opencode-plugin-market" || name.startsWith("@opencode/") || name.startsWith("@opencode-ai/")
+      const seen = new Set<string>()
+      const candidates: Array<{ name: string; description: string; downloads: number }> = []
+      for (const item of body.objects ?? []) {
+        const pkg = item.package ?? {}
+        const name = typeof pkg.name === "string" ? pkg.name : ""
+        if (!name || known.has(name) || sdk(name) || seen.has(name)) continue
+        seen.add(name)
+        candidates.push({
+          name,
+          description: String(pkg.description ?? ""),
+          downloads: Number(item.downloads?.monthly ?? 0) || 0,
+        })
+      }
       const installed = new Set((await specs()).filter((spec) => !spec.startsWith("-")).map(bareSpec))
-      const items: Array<{ name: string; version: string | null; description: string; repo: string | null; tuiOnly: boolean; installed: boolean }> = []
+      const items: Array<{
+        name: string
+        version: string | null
+        description: string
+        repo: string | null
+        tuiOnly: boolean
+        installed: boolean
+        downloads: number
+        stars: number
+      }> = []
       // Validate in batches: a keyword alone does not prove the package is an OpenCode plugin.
-      for (let i = 0; i < candidates.length && items.length < limit; i += 8) {
-        const batch = candidates.slice(i, i + 8)
+      for (let i = 0; i < candidates.length && items.length < limit && i < 96; i += 10) {
+        const batch = candidates.slice(i, i + 10)
         const checked = await Promise.all(
           batch.map(async (item) => {
-            const name = item.name as string
-            const meta = await npmInfo(name)
+            const meta = await npmInfo(item.name)
             if (!meta.version || !meta.plugin) return null
             return {
-              name,
+              name: item.name,
               version: meta.version,
-              description: meta.description || String(item.description ?? ""),
+              description: meta.description || item.description,
               repo: meta.repo,
               tuiOnly: meta.tuiOnly,
-              installed: [...installed].some((spec) => samePackage(spec, name)),
+              installed: [...installed].some((spec) => samePackage(spec, item.name)),
+              downloads: item.downloads,
+              stars: 0,
             }
           }),
         )
-        for (const hit of checked) if (hit && items.length < limit && !items.some((existing) => existing.name === hit.name)) items.push(hit)
+        for (const hit of checked) {
+          if (!hit || items.length >= limit || items.some((existing) => existing.name === hit.name)) continue
+          items.push(hit)
+        }
       }
+      // One combined rank from monthly npm downloads and GitHub stars; stars are only fetched for the hits shown.
+      await Promise.all(items.map(async (hit) => (hit.stars = await githubStars(hit.repo))))
+      items.sort((a, b) => npmRank(b) - npmRank(a) || b.downloads - a.downloads || a.name.localeCompare(b.name))
       return { items }
     }
 

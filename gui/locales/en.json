@@ -128,5 +128,10 @@
   "cli.uninstallBody": "Removes its entry from the config and deletes its downloaded package files.",
   "cli.refreshDone": "Catalog refreshed",
   "err.npmSearchFailed": "npm search failed:",
-  "npmSearchHint": "Search npm, e.g. memory"
+  "npmSearchHint": "Search npm, e.g. memory",
+  "npmTab": "Unlisted npm",
+  "npmNoticeTitle": "OpenCode plugins from npm not listed on OpenDock",
+  "npmNoticeBody": "These packages declare an OpenCode plugin surface but have not been listed or reviewed by OpenDock. Install at your own risk. The list is ranked by monthly npm downloads and GitHub stars.",
+  "npmUnlistedBadge": "Unlisted",
+  "openNpm": "Open on npm"
 }

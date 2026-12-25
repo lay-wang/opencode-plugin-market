@@ -128,5 +128,10 @@
   "cli.uninstallBody": "会从配置中删除该插件，并删除已下载的包文件。",
   "cli.refreshDone": "目录已刷新",
   "err.npmSearchFailed": "npm 搜索失败：",
-  "npmSearchHint": "搜索 npm，例如 memory"
+  "npmSearchHint": "搜索 npm，例如 memory",
+  "npmTab": "未收录 npm",
+  "npmNoticeTitle": "这里是 OpenDock 未收录的 npm OpenCode 插件",
+  "npmNoticeBody": "这些插件声明了 OpenCode 插件入口，但未经 OpenDock 收录与审核，安装前请自行判断风险。列表按 npm 月下载量与 GitHub Star 综合排序。",
+  "npmUnlistedBadge": "未收录",
+  "openNpm": "在 npm 打开"
 }

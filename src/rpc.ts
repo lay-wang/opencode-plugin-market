@@ -74,8 +74,10 @@ const NpmHit = {
     repo: nullable("string"),
     tuiOnly: { type: "boolean" },
     installed: { type: "boolean" },
+    downloads: { type: "number" },
+    stars: { type: "number" },
   },
-  required: ["name", "version", "description", "repo", "tuiOnly", "installed"],
+  required: ["name", "version", "description", "repo", "tuiOnly", "installed", "downloads", "stars"],
   additionalProperties: false,
 } as const
 

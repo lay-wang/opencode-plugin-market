@@ -128,5 +128,10 @@
   "cli.uninstallBody": "會從設定中移除外掛，並刪除已下載的套件檔案。",
   "cli.refreshDone": "目錄已重新整理",
   "err.npmSearchFailed": "npm 搜尋失敗：",
-  "npmSearchHint": "搜尋 npm，例如 memory"
+  "npmSearchHint": "搜尋 npm，例如 memory",
+  "npmTab": "未收錄 npm",
+  "npmNoticeTitle": "這裡是 OpenDock 未收錄的 npm OpenCode 外掛",
+  "npmNoticeBody": "這些外掛宣告了 OpenCode 外掛入口，但未經 OpenDock 收錄與審核，安裝前請自行判斷風險。列表依 npm 月下載量與 GitHub Star 綜合排序。",
+  "npmUnlistedBadge": "未收錄",
+  "openNpm": "在 npm 開啟"
 }

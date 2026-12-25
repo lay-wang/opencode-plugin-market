@@ -326,6 +326,7 @@ try {
     "unlisted-server": { version: "1.2.3", description: "Server plugin", repository: "github:acme/unlisted-server", exports: { ".": "./src/index.ts", "./tui": "./src/tui.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
     "unlisted-tui": { version: "2.0.0", description: "TUI only plugin", exports: { "./tui": "./src/tui.ts" }, dependencies: {} },
     "unlisted-noise": { version: "9.9.9", description: "noise" },
+    "unlisted-sdk": { version: "1.0.0", description: "SDK wrapper, not a plugin", exports: { ".": "./index.js" }, dependencies: { "@opencode-ai/sdk": "^1.0.0" } },
     "server-pkg": { version: "1.0.0", description: "Server plugin", exports: { ".": "./src/index.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
     "cli-only-pkg": { version: "1.0.0", description: "CLI plugin", exports: { "./tui": "./src/tui.ts" }, dependencies: {} },
     "cli-upd-pkg": { version: "2.0.0", description: "CLI plugin update", exports: { "./tui": "./src/tui.ts" }, dependencies: {} },
@@ -340,19 +341,25 @@ try {
     "flip-inst": { version: "2.0.0", description: "CLI-only install", exports: { "./tui": "./src/tui.ts" }, dependencies: {} },
     "target-pkg": { version: "1.0.0", description: "Server plugin", exports: { ".": "./src/index.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
   }
+  let lastSearch = ""
   globalThis.fetch = async (url) => {
     const href = String(url)
     if (href.includes("/api/v1/catalog")) return { ok: true, status: 200, json: async () => structuredClone(tuiCatalog) }
+    if (href.includes("api.github.com/repos/")) {
+      return { ok: true, status: 200, json: async () => ({ stargazers_count: href.endsWith("/acme/unlisted-server") ? 42 : 7 }) }
+    }
     if (href.includes("/-/v1/search")) {
+      lastSearch = href
       return {
         ok: true,
         status: 200,
         json: async () => ({
           objects: [
-            { package: { name: "known-plugin", version: "1.0.0", description: "in catalog" } },
-            { package: { name: "unlisted-server", version: "1.2.3", description: "npm desc" } },
-            { package: { name: "unlisted-tui", version: "2.0.0", description: "tui desc" } },
-            { package: { name: "unlisted-noise", version: "9.9.9", description: "noise" } },
+            { package: { name: "known-plugin", version: "1.0.0", description: "in catalog" }, downloads: { monthly: 50000 } },
+            { package: { name: "unlisted-tui", version: "2.0.0", description: "tui desc" }, downloads: { monthly: 100 } },
+            { package: { name: "unlisted-noise", version: "9.9.9", description: "noise" }, downloads: { monthly: 50000 } },
+            { package: { name: "unlisted-sdk", version: "1.0.0", description: "sdk desc" }, downloads: { monthly: 50000 } },
+            { package: { name: "unlisted-server", version: "1.2.3", description: "npm desc" }, downloads: { monthly: 900 } },
           ],
         }),
       }
@@ -390,7 +397,16 @@ try {
   assert.equal(tuiRows.counts.host.tui, 2, "host.tui count matches the CLI-compatible filter")
 
   const found = await call("npmSearch", { query: "memory", limit: 10 })
-  assert.deepEqual(found.items.map((item) => item.name), ["unlisted-server", "unlisted-tui"], "npm search drops catalog entries and non-plugin noise")
+  assert.ok(decodeURIComponent(lastSearch).includes("memory opencode plugin"), "npm search uses full text instead of a keyword all unlisted packages lack")
+  assert.deepEqual(
+    found.items.map((item) => item.name),
+    ["unlisted-server", "unlisted-tui"],
+    "npm search drops catalog entries, SDK-only packages and non-plugin noise",
+  )
+  assert.equal(found.items[0].downloads, 900, "npm search carries monthly downloads")
+  assert.equal(found.items[0].stars, 42, "npm search carries GitHub stars")
+  assert.equal(found.items[1].downloads, 100, "second hit keeps its downloads")
+  assert.equal(found.items[1].stars, 0, "no repository means no stars")
   assert.equal(found.items[0].version, "1.2.3", "npm search reports the latest version")
   assert.equal(found.items[0].repo, "https://github.com/acme/unlisted-server", "npm search normalizes the repository URL")
   assert.equal(found.items[0].tuiOnly, false, "npm search classifies a server-capable package")

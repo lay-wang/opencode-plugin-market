@@ -120,7 +120,26 @@ const rpcResults = {
   removeSpec: () => ({ ok: true, error: null }),
   npmSearch: (input) => ({
     items: [
-      { name: "unlisted-tui", version: "2.0.0", description: "TUI helper", repo: null, tuiOnly: true, installed: false },
+      {
+        name: "unlisted-tui",
+        version: "2.0.0",
+        description: "TUI helper",
+        repo: null,
+        tuiOnly: true,
+        installed: false,
+        downloads: 1200,
+        stars: 34,
+      },
+      {
+        name: "unlisted-server",
+        version: "1.2.3",
+        description: "Server helper",
+        repo: "https://github.com/acme/unlisted-server",
+        tuiOnly: false,
+        installed: false,
+        downloads: 5000,
+        stars: 42,
+      },
     ],
   }),
 }
@@ -147,7 +166,7 @@ const makeEditor = () => {
   item.Submitted = item._submitted
   return item
 }
-const createdEditors = []
+const editor = makeEditor()
 
 const makeStore = (initial) => ({
   value: initial,
@@ -229,11 +248,7 @@ const ctx = {
   contract: "1.22",
   options: {},
   CreateSignal: () => signal(),
-  CreateEditor: () => {
-    const item = makeEditor()
-    createdEditors.push(item)
-    return item
-  },
+  CreateEditor: () => editor,
   GetService: (name) => services[name],
   AddSettingsPage: (spec) => contributions.pages.push(spec),
   AddCommand: (spec) => contributions.commands.push(spec),
@@ -245,9 +260,6 @@ const ctx = {
 const init = require(path.join(root, "init.js"))
 assert.equal(init.half, "window")
 init.setup(ctx)
-const editor = createdEditors[0]
-const npmEditor = createdEditors[1]
-assert.ok(editor && npmEditor, "market page creates editors for catalog search and npm search")
 console.log("registered:", Object.fromEntries(Object.entries(contributions).map(([k, v]) => [k, v.map((x) => x.id)])))
 
 const memoVersions = new Map()
@@ -419,23 +431,39 @@ const skillDesc = find(skillNode, (n) => n.type === "text" && n.props?.noWrap ==
 assert.ok(skillDesc, "skill description uses noWrap with truncate")
 console.log("toggle dialog ok")
 
-// 4b) Desktop npm search for plugins OpenDock has not listed.
-const npmOpen = find(page.render(view, {}), (n) => n.type === "button" && n.props?.key === "npm-open")
-assert.ok(npmOpen, "page exposes the npm search button")
-npmOpen.props.onPress()
-assert.equal(openedDialogs.at(-1).id, "npm-search", "npm button opens the npm search dialog")
-await new Promise((r) => setTimeout(r, 20))
-const npmDialog = contributions.dialogs.find((d) => d.id === "npm-search")
-assert.ok(npmDialog, "npm search dialog is registered")
+// 4b) The npm tab lists plugins OpenDock has not listed, in the same page layout.
 const npmCalls = () => rpcCalls.filter((c) => c.method === "npmSearch")
-assert.equal(npmCalls().length, 1, "opening the dialog runs an initial search")
+const pageBeforeNpm = page.render(view, {})
+const tabsNode = find(pageBeforeNpm, (n) => n.type === "tabs" && n.props?.key === "tabs")
+assert.ok(tabsNode)
+assert.ok(tabsNode.props.items.some((item) => item.id === "npm" && item.label === catalogs.zh.npmTab), "npm is a tab, not a search-row button")
+assert.equal(find(pageBeforeNpm, (n) => n.type === "button" && n.props?.key === "npm-open"), undefined, "no npm button beside the search field")
+const npmCallsBefore = npmCalls().length
+tabsNode.props.onChange({ value: "npm" })
+const npmLoadingTree = page.render(view, {})
+assert.ok(JSON.stringify(npmLoadingTree).includes(catalogs.zh.npmNoticeTitle), "npm tab shows the unlisted-source warning")
+assert.ok(JSON.stringify(npmLoadingTree).includes(catalogs.zh.npmNoticeBody), "npm tab shows the review warning")
+assert.ok(JSON.stringify(npmLoadingTree).includes("npmjs.com"), "npm tab names its data source")
+assert.equal(find(npmLoadingTree, (n) => n.type === "button" && n.props?.key === "filters"), undefined, "catalog filters are hidden in the npm tab")
+assert.equal(find(npmLoadingTree, (n) => n.props?.key === "chips"), undefined, "catalog categories are hidden in the npm tab")
+await new Promise((r) => setTimeout(r, 20))
+assert.equal(npmCalls().length, npmCallsBefore + 1, "entering the npm tab runs its first search")
 assert.deepEqual(npmCalls().at(-1).input, { query: "", limit: 20 }, "initial npm search lists popular unlisted plugins")
-const npmTree = npmDialog.render(view, {})
+const npmTree = page.render(view, {})
 assert.ok(JSON.stringify(npmTree).includes("unlisted-tui"), "npm hit is listed")
-assert.ok(JSON.stringify(npmTree).includes(catalogs.zh["cli.npmSource"]), "unlisted warning is shown")
-const npmAction = find(npmTree, (n) => n.type === "button" && n.props?.key === "npm-action-unlisted-tui")
-assert.ok(npmAction, "npm hit has an install/uninstall button")
-npmAction.props.onPress()
+assert.ok(JSON.stringify(npmTree).includes("unlisted-server"), "second npm hit is listed")
+assert.ok(JSON.stringify(npmTree).includes("↓1.2k"), "npm card shows monthly downloads")
+assert.ok(JSON.stringify(npmTree).includes("★34"), "npm card shows GitHub stars")
+assert.ok(JSON.stringify(npmTree).includes("acme/unlisted-server"), "npm card shows the repository")
+assert.ok(JSON.stringify(npmTree).includes(catalogs.zh.npmUnlistedBadge), "unlisted badge is shown")
+const tuiNpmCard = find(npmTree, (n) => n.props?.key === "npm-card-unlisted-tui")
+const serverNpmCard = find(npmTree, (n) => n.props?.key === "npm-card-unlisted-server")
+assert.ok(tuiNpmCard && serverNpmCard, "both npm cards rendered")
+assert.ok(JSON.stringify(tuiNpmCard).includes(catalogs.zh.tuiOnly), "TUI-only npm hit is tagged")
+assert.ok(!JSON.stringify(serverNpmCard).includes(catalogs.zh.tuiOnly), "server-capable npm hit is not tagged TUI only")
+const npmInstall = find(tuiNpmCard, (n) => n.type === "button" && n.props?.key === "install")
+assert.ok(npmInstall, "npm hit has an install button")
+npmInstall.props.onPress()
 assert.equal(openedDialogs.at(-1).id, "confirm-install", "npm install asks for confirmation")
 const npmConfirm = contributions.dialogs
   .find((d) => d.id === "confirm-install")
@@ -449,29 +477,53 @@ npmOk.props.onPress()
 await new Promise((r) => setTimeout(r, 20))
 assert.equal(rpcCalls.filter((c) => c.method === "install").length, npmInstallsBefore + 1, "confirming installs the npm hit")
 assert.ok(rpcCalls.some((c) => c.method === "install" && c.input.name === "unlisted-tui"))
-const npmTreeInstalled = npmDialog.render(view, {})
-assert.ok(JSON.stringify(npmTreeInstalled).includes(catalogs.zh.installedBadge), "hit shows installed after the job succeeds")
-assert.ok(
-  find(npmTreeInstalled, (n) => n.type === "button" && n.props?.key === "npm-action-unlisted-tui") &&
-    find(npmTreeInstalled, (n) => n.type === "button" && n.props?.key === "npm-action-unlisted-tui").props.text ===
-      catalogs.zh.uninstall,
+const npmTreeInstalled = page.render(view, {})
+const installedNpmCard = find(npmTreeInstalled, (n) => n.props?.key === "npm-card-unlisted-tui")
+assert.ok(JSON.stringify(installedNpmCard).includes(catalogs.zh.installedBadge), "hit shows installed after the job succeeds")
+assert.equal(
+  find(installedNpmCard, (n) => n.type === "button" && n.props?.key === "install").props.text,
+  catalogs.zh.uninstall,
   "installed hit offers uninstall",
 )
-npmEditor.SetText("memory")
-npmEditor.Submitted.Fire("memory")
+assert.equal(npmCalls().length, npmCallsBefore + 1, "installing in the npm tab does not re-run the npm search")
+editor.SetText("memory")
+editor.Submitted.Fire("memory")
 await new Promise((r) => setTimeout(r, 20))
-assert.equal(npmCalls().at(-1).input.query, "memory", "submitting the npm search editor searches its query")
+assert.equal(npmCalls().at(-1).input.query, "memory", "submitting the shared search field searches npm in the npm tab")
+editor.SetText("quota")
+editor.Changed.Fire("quota")
+await new Promise((r) => setTimeout(r, 520))
+assert.equal(npmCalls().at(-1).input.query, "quota", "typing in the npm tab searches after the debounce")
 rpcResults.npmSearch = () => {
   throw new Error("err.npmSearchFailed HTTP 500")
 }
-const npmSubmit = find(npmDialog.render(view, {}), (n) => n.type === "button" && n.props?.key === "npm-search-submit")
-npmSubmit.props.onPress()
+editor.SetText("boom")
+editor.Submitted.Fire("boom")
 await new Promise((r) => setTimeout(r, 20))
-assert.ok(JSON.stringify(npmDialog.render(view, {})).includes("npm 搜索失败： HTTP 500"), "npm search errors show in the dialog")
+assert.ok(JSON.stringify(page.render(view, {})).includes("npm 搜索失败： HTTP 500"), "npm search errors show in the npm tab")
 rpcResults.npmSearch = (input) => ({
-  items: [{ name: "unlisted-tui", version: "2.0.0", description: "TUI helper", repo: null, tuiOnly: true, installed: false }],
+  items: [
+    {
+      name: "unlisted-tui",
+      version: "2.0.0",
+      description: "TUI helper",
+      repo: null,
+      tuiOnly: true,
+      installed: false,
+      downloads: 1200,
+      stars: 34,
+    },
+  ],
 })
-console.log("npm search dialog ok")
+editor.SetText("")
+editor.Changed.Fire("")
+const npmTabs = find(page.render(view, {}), (n) => n.type === "tabs" && n.props?.key === "tabs")
+npmTabs.props.onChange({ value: "discover" })
+await new Promise((r) => setTimeout(r, 20))
+const discoverAgain = page.render(view, {})
+assert.ok(find(discoverAgain, (n) => n.type === "button" && n.props?.key === "filters"), "catalog filters return in Discover")
+assert.equal(find(discoverAgain, (n) => n.props?.key === "npm-notice"), undefined, "npm notice is only in the npm tab")
+console.log("npm tab ok")
 
 // 5) Header hidden -> slot renders null.
 const headerStore = services.Store.Value("header", true)
@@ -492,6 +544,7 @@ check(slotTree)
 check(confirmTree)
 check(npmTree)
 check(npmConfirm)
+check(installedNpmCard)
 check(uninstallConfirm.render(view, { data: { name: "opencode-beta" } }))
 // Confirm dialogs must redraw when opened for a different package in the same locale.
 const installDialog = contributions.dialogs.find((d) => d.id === "confirm-install")
