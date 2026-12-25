@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { addEntry, cacheSlot, entrySpec, localSpec, matches, newer, pairDisabled, pluginsElements, pluginsOf, removeEntry, removePluginEntries, retargetPluginEntries, samePackage, search, sortRows, tuiOnlyExports } from "../src/logic.ts"
+import { addEntry, cacheSlot, entrySpec, localSpec, matches, newer, pairDisabled, pluginsElements, pluginsOf, readmeImageCandidates, removeEntry, removePluginEntries, retargetPluginEntries, samePackage, search, sortRows, tuiOnlyExports } from "../src/logic.ts"
 
 const cases = [
   ["newer: a patch ahead", newer("0.49.45", "0.49.42"), true],
@@ -234,3 +234,37 @@ assert.deepEqual(pluginsOf(removePluginEntries(inlineObjects, (entry) => entrySp
 assert.deepEqual(pluginsOf(retargetPluginEntries(inlineObjects, (entry) => entrySpec(entry) === "b@1", "b@2")), [{ package: "a@1" }, { package: "b@2" }], "entries: inline object retarget")
 console.log("config: object-form entries")
 
+
+
+// README previews: Markdown and HTML images in order, relative paths against the default branch, and decoration/unsafe URLs dropped.
+const readme = `# Demo
+<img src="assets/logo.png" alt="Logo">
+[![Build](https://img.shields.io/github/actions/workflow/status/a/b/ci.yml)](https://x)
+![Demo](assets/screen%201.png "shot")
+<img src="https://user-images.githubusercontent.com/1/a.png" alt="App">
+![Ref][shot]
+![Angle](<assets/my shot.png>)
+![Pixel](http://127.0.0.1/tracker.png)
+![Data](data:image/png;base64,AAAA)
+![Vector](assets/diagram.svg)
+[shot]: ./docs/anim.gif
+\`\`\`md
+![Ignored](assets/code.png)
+\`\`\`
+`
+const previews = readmeImageCandidates(readme, "acme", "demo")
+assert.deepEqual(
+  previews,
+  [
+    "https://raw.githubusercontent.com/acme/demo/HEAD/assets/screen%201.png",
+    "https://user-images.githubusercontent.com/1/a.png",
+    "https://raw.githubusercontent.com/acme/demo/HEAD/docs/anim.gif",
+    "https://raw.githubusercontent.com/acme/demo/HEAD/assets/my%20shot.png",
+  ],
+  "readme: content images resolved and decoration/private hosts skipped",
+)
+assert.deepEqual(readmeImageCandidates("![Blob](https://github.com/acme/demo/blob/main/app.png?raw=true)", "acme", "demo"), ["https://raw.githubusercontent.com/acme/demo/main/app.png"], "readme: GitHub blob images become raw URLs")
+assert.deepEqual(readmeImageCandidates("![Remote](https://example.com/shot.webp)", "acme", "demo"), ["https://example.com/shot.webp"], "readme: external https screenshots pass")
+assert.deepEqual(readmeImageCandidates("![Remote](http://example.com/shot.png)", "acme", "demo"), ["https://example.com/shot.png"], "readme: http URLs upgrade to https")
+assert.deepEqual(readmeImageCandidates("![IP](https://10.0.0.5/shot.png)", "acme", "demo"), [], "readme: private hosts are rejected")
+console.log("readme preview image candidates ok")

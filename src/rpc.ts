@@ -81,6 +81,13 @@ const NpmHit = {
   additionalProperties: false,
 } as const
 
+const Preview = {
+  type: "object",
+  properties: { name: { type: "string" }, image: nullable("string") },
+  required: ["name", "image"],
+  additionalProperties: false,
+} as const
+
 const Name = {
   type: "object",
   properties: { name: { type: "string" } },
@@ -268,13 +275,27 @@ export const Market = Rpc.define({
     npmSearch: {
       input: {
         type: "object",
-        properties: { query: { type: "string" }, limit: { type: "number" } },
-        required: ["query", "limit"],
+        properties: { query: { type: "string" }, limit: { type: "number" }, offset: { type: "number" } },
+        required: ["query", "limit", "offset"],
         additionalProperties: false,
       },
       output: {
         type: "object",
-        properties: { items: { type: "array", items: NpmHit } },
+        properties: { items: { type: "array", items: NpmHit }, total: { type: "number" } },
+        required: ["items", "total"],
+        additionalProperties: false,
+      },
+    },
+    previews: {
+      input: {
+        type: "object",
+        properties: { names: { type: "array", items: { type: "string" } } },
+        required: ["names"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { items: { type: "array", items: Preview } },
         required: ["items"],
         additionalProperties: false,
       },

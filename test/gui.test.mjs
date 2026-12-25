@@ -141,6 +141,16 @@ const rpcResults = {
         stars: 42,
       },
     ],
+    total: 2,
+  }),
+  previews: (input) => ({
+    items: input.names.map((name) => ({
+      name,
+      image:
+        name === "opencode-alpha" || name === "unlisted-server"
+          ? `https://raw.githubusercontent.com/acme/${name}/HEAD/demo.png`
+          : null,
+    })),
   }),
 }
 
@@ -187,7 +197,26 @@ const makeStore = (initial) => ({
 })
 const initialStores = { header: true, lists: { favorites: [], hidden: [] } }
 
+const failedImages = new Set()
+const imageStates = new Map()
+const images = {
+  Load(src) {
+    const id = `image-${src}`
+    if (!imageStates.has(id)) {
+      imageStates.set(id, failedImages.has(src) ? { status: "failed", error: "bad image" } : { status: "loaded", width: 640, height: 360 })
+    }
+    return id
+  },
+  State(id) {
+    return imageStates.get(id) ?? { status: "failed", error: "missing" }
+  },
+  Release(id) {
+    imageStates.delete(id)
+  },
+}
+
 const services = {
+  Images: images,
   I18n: {
     T(key, args) {
       let s = catalogs[locale][key]
@@ -448,7 +477,7 @@ assert.equal(find(npmLoadingTree, (n) => n.type === "button" && n.props?.key ===
 assert.equal(find(npmLoadingTree, (n) => n.props?.key === "chips"), undefined, "catalog categories are hidden in the npm tab")
 await new Promise((r) => setTimeout(r, 20))
 assert.equal(npmCalls().length, npmCallsBefore + 1, "entering the npm tab runs its first search")
-assert.deepEqual(npmCalls().at(-1).input, { query: "", limit: 20 }, "initial npm search lists popular unlisted plugins")
+assert.deepEqual(npmCalls().at(-1).input, { query: "", limit: 12, offset: 0 }, "initial npm search lists popular unlisted plugins")
 const npmTree = page.render(view, {})
 assert.ok(JSON.stringify(npmTree).includes("unlisted-tui"), "npm hit is listed")
 assert.ok(JSON.stringify(npmTree).includes("unlisted-server"), "second npm hit is listed")
@@ -501,31 +530,42 @@ editor.SetText("boom")
 editor.Submitted.Fire("boom")
 await new Promise((r) => setTimeout(r, 20))
 assert.ok(JSON.stringify(page.render(view, {})).includes("npm 搜索失败： HTTP 500"), "npm search errors show in the npm tab")
+const popularNpm = Array.from({ length: 25 }, (_, index) => ({
+  name: `unlisted-${index}`,
+  version: "1.0.0",
+  description: "plugin",
+  repo: null,
+  tuiOnly: false,
+  installed: false,
+  downloads: 100 - index,
+  stars: 1,
+}))
 rpcResults.npmSearch = (input) => ({
-  items: Array.from({ length: Math.min(input.limit, 25) }, (_, index) => ({
-    name: `unlisted-${index}`,
-    version: "1.0.0",
-    description: "plugin",
-    repo: null,
-    tuiOnly: false,
-    installed: false,
-    downloads: 100 - index,
-    stars: 1,
-  })),
+  items: popularNpm.slice(input.offset, input.offset + input.limit),
+  total: popularNpm.length,
 })
 editor.SetText("popular")
 editor.Submitted.Fire("popular")
 await new Promise((r) => setTimeout(r, 20))
-assert.equal(npmCalls().at(-1).input.limit, 20, "first npm page asks for 20")
-const moreTree = page.render(view, {})
-const moreBtn = find(moreTree, (n) => n.type === "button" && n.props?.key === "npm-more")
-assert.ok(moreBtn, "a full page offers load more")
-moreBtn.props.onPress()
+assert.deepEqual(npmCalls().at(-1).input, { query: "popular", limit: 12, offset: 0 }, "first npm page asks for 12")
+const pagedTree = page.render(view, {})
+assert.ok(find(pagedTree, (n) => n.props?.key === "pager-npm"), "npm results show a page bar")
+assert.equal(find(pagedTree, (n) => n.props?.key === "npm-more"), undefined, "npm no longer shows load more")
+const nextNpm = find(pagedTree, (n) => n.type === "button" && n.props?.key === "page-next-npm")
+assert.ok(nextNpm, "npm page bar has a next button")
+nextNpm.props.onPress()
 await new Promise((r) => setTimeout(r, 20))
-assert.equal(npmCalls().at(-1).input.limit, 40, "load more asks for the next page")
-assert.equal(npmCalls().at(-1).input.query, "popular", "load more keeps the npm query")
-const afterMoreTree = page.render(view, {})
-assert.equal(find(afterMoreTree, (n) => n.type === "button" && n.props?.key === "npm-more"), undefined, "load more hides once fewer than the requested page came back")
+assert.deepEqual(npmCalls().at(-1).input, { query: "popular", limit: 12, offset: 12 }, "next npm page requests offset 12")
+const npmPageTwo = page.render(view, {})
+assert.ok(JSON.stringify(npmPageTwo).includes("unlisted-12"), "npm page two shows the next slice")
+assert.ok(!JSON.stringify(npmPageTwo).includes("unlisted-0"), "npm page two drops the first slice")
+const prevNpm = find(npmPageTwo, (n) => n.type === "button" && n.props?.key === "page-prev-npm")
+assert.ok(prevNpm, "npm page bar has a previous button")
+prevNpm.props.onPress()
+await new Promise((r) => setTimeout(r, 20))
+assert.deepEqual(npmCalls().at(-1).input, { query: "popular", limit: 12, offset: 0 }, "previous npm page returns to offset 0")
+const npmPageOneAgain = page.render(view, {})
+assert.ok(JSON.stringify(npmPageOneAgain).includes("unlisted-0"), "previous npm page restores the first slice")
 editor.SetText("")
 editor.Changed.Fire("")
 const npmTabs = find(page.render(view, {}), (n) => n.type === "tabs" && n.props?.key === "tabs")
@@ -535,6 +575,69 @@ const discoverAgain = page.render(view, {})
 assert.ok(find(discoverAgain, (n) => n.type === "button" && n.props?.key === "filters"), "catalog filters return in Discover")
 assert.equal(find(discoverAgain, (n) => n.props?.key === "npm-notice"), undefined, "npm notice is only in the npm tab")
 console.log("npm tab ok")
+
+// 4c) Previews: only the packages with an image show one; a failed or absent image leaves no image node.
+const alphaPreview = find(discoverAgain, (n) => n.type === "image" && n.props?.key === "preview-opencode-alpha")
+assert.ok(alphaPreview, "README preview renders for the catalog entry that has one")
+assert.equal(find(discoverAgain, (n) => n.props?.key === "preview-opencode-beta"), undefined, "entry without a preview renders no image")
+const alphaPreviewId = `image-https://raw.githubusercontent.com/acme/opencode-alpha/HEAD/demo.png`
+assert.equal(images.State(alphaPreviewId).status, "loaded", "preview loaded through the host Images service")
+imageStates.set(alphaPreviewId, { status: "failed", error: "404" })
+assert.equal(
+  find(page.render(view, {}), (n) => n.props?.key === "preview-opencode-alpha"),
+  undefined,
+  "a failed preview disappears instead of leaving a blank image box",
+)
+imageStates.set(alphaPreviewId, { status: "loading" })
+assert.equal(
+  find(page.render(view, {}), (n) => n.props?.key === "preview-opencode-alpha"),
+  undefined,
+  "a still-loading preview does not reserve blank space",
+)
+imageStates.set(alphaPreviewId, { status: "loaded", width: 640, height: 360 })
+
+// 4d) Catalog lists also use numbered pages, with query changes returning to page one.
+const many = Array.from({ length: 25 }, (_, index) => entry(`opencode-page-${index}`))
+const counts = {
+  health: { ok: 25, warn: 0, danger: 0 },
+  opencode: { v2: 25, v1: 0, none: 0 },
+  host: { tui: 0 },
+  days: { d1: 25, d7: 25, d30: 25, d90: 25, d365: 25 },
+  stars: { s10: 25, s100: 25, s1000: 25 },
+}
+rpcResults.market = (input) => ({
+  at: Date.now(),
+  total: many.length,
+  items: many.slice(input.offset, input.offset + input.limit),
+  categories: [{ id: "tools", label: "Tools", labelZh: "工具", count: 25 }],
+  counts,
+})
+const refreshCatalog = find(page.render(view, {}), (n) => n.type === "iconButton" && n.props?.key === "refresh")
+assert.ok(refreshCatalog)
+refreshCatalog.props.onPress()
+await new Promise((r) => setTimeout(r, 20))
+const catalogPageOne = page.render(view, {})
+assert.ok(find(catalogPageOne, (n) => n.props?.key === "pager-catalog"), "catalog shows a page bar")
+assert.ok(JSON.stringify(catalogPageOne).includes("opencode-page-0"), "catalog page one shows its slice")
+assert.ok(!JSON.stringify(catalogPageOne).includes("opencode-page-12"), "catalog page one hides later rows")
+const catalogNext = find(catalogPageOne, (n) => n.type === "button" && n.props?.key === "page-next-catalog")
+assert.ok(catalogNext, "catalog pager has a next button")
+catalogNext.props.onPress()
+await new Promise((r) => setTimeout(r, 20))
+assert.equal(rpcCalls.filter((c) => c.method === "market").at(-1).input.offset, 12, "catalog next page requests offset 12")
+const catalogPageTwo = page.render(view, {})
+assert.ok(JSON.stringify(catalogPageTwo).includes("opencode-page-12"), "catalog page two shows the next slice")
+const catalogPageThree = find(catalogPageTwo, (n) => n.type === "button" && n.props?.key === "page-catalog-3")
+assert.ok(catalogPageThree, "catalog pager lists numbered pages")
+catalogPageThree.props.onPress()
+await new Promise((r) => setTimeout(r, 20))
+assert.equal(rpcCalls.filter((c) => c.method === "market").at(-1).input.offset, 24, "numbered page jumps to its offset")
+editor.SetText("page")
+editor.Submitted.Fire("page")
+await new Promise((r) => setTimeout(r, 20))
+assert.equal(rpcCalls.filter((c) => c.method === "market").at(-1).input.offset, 0, "a new search returns to page one")
+editor.SetText("")
+editor.Changed.Fire("")
 
 // 5) Header hidden -> slot renders null.
 const headerStore = services.Store.Value("header", true)

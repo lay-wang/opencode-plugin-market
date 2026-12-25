@@ -243,7 +243,7 @@ npmHits = [
 jobPlans = { "unlisted-tui": [{ state: "running", ok: false, error: null }, { state: "done", ok: true, error: null, restart: true }] }
 await runCommand()
 assert.equal(prompts[0].title, zh["cli.searchNpm"])
-assert.deepEqual(callsOf("npmSearch").map((call) => call.input), [{ query: "memory", limit: 20 }], "npm search RPC called")
+assert.deepEqual(callsOf("npmSearch").map((call) => call.input), [{ query: "memory", limit: 20, offset: 0 }], "npm search RPC called")
 const npmOptions = selects[1].options
 assert.equal(npmOptions[0].title, "unlisted-tui@2.0.0 · 仅 TUI", "unlisted hit shows version and CLI-only tag")
 assert.ok(npmOptions[0].description.includes(zh["cli.npmSource"]), "unlisted hit is marked as not reviewed")

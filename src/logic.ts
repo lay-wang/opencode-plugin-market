@@ -550,3 +550,119 @@ export function matches(entry: Filterable, filter: Filters, now = Date.now()): b
   if (filter.only && !filter.only.includes(entry.name)) return false
   return true
 }
+
+/* ---------- README preview images ---------- */
+
+const decodeEntities = (text: string) =>
+  text
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+
+const isPublicHost = (hostname: string) => {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "")
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) return false
+  if (host === "::1" || host === "::" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")) return false
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (!ipv4) return true
+  const [a, b] = [Number(ipv4[1]), Number(ipv4[2])]
+  return !(a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168))
+}
+
+const resolveImageUrl = (src: string, owner: string, repo: string): string | null => {
+  let value = decodeEntities(src).trim()
+  if (!value || value.startsWith("#") || /^data:/i.test(value)) return null
+  if (value.startsWith("//")) value = `https:${value}`
+  let url: URL
+  try {
+    if (/^https?:\/\//i.test(value)) url = new URL(value)
+    else {
+      const base = `https://raw.githubusercontent.com/${owner}/${repo}/HEAD/`
+      url = new URL(value.replace(/^\/+/, ""), base)
+    }
+    if (url.protocol === "http:") url.protocol = "https:"
+    if (url.protocol !== "https:") return null
+    if (url.hostname === "github.com") {
+      const parts = url.pathname.split("/").filter(Boolean)
+      if (parts.length >= 5 && (parts[2] === "blob" || parts[2] === "raw")) {
+        url = new URL(`https://raw.githubusercontent.com/${parts[0]}/${parts[1]}/${parts.slice(3).join("/")}`)
+      }
+    }
+  } catch {
+    return null
+  }
+  if (url.username || url.password || !isPublicHost(url.hostname)) return null
+  url.hash = ""
+  return url.toString()
+}
+
+const decorationRegex = /(^|[^a-z])(badge|badges|shield|shields|logo|logos|icon|icons|favicon|avatar|emoji|sprite)([^a-z]|$)/i
+
+/** Badges, shields and logos are not screenshots; only content images become previews. */
+const isDecorationImage = (url: string, alt: string) => {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return true
+  }
+  const host = parsed.hostname.toLowerCase()
+  const path = parsed.pathname.toLowerCase()
+  if (path.endsWith(".svg")) return true
+  if (
+    /(shields\.io|badgen\.net|badge\.fury\.io|codecov\.io|coveralls\.io|travis-ci\.|circleci\.com|david-dm\.org|snyk\.io|bundlephobia\.com|packagephobia\.com|nodei\.co|trendshift\.io)/i.test(
+      host,
+    )
+  )
+    return true
+  if (host === "github.com" && /\/(actions\/workflows|workflows)\//i.test(path)) return true
+  if (host === "raw.githubusercontent.com" && /\/actions\/workflows\//i.test(path)) return true
+  return decorationRegex.test(`${path} ${alt}`)
+}
+
+/**
+ * Image sources from a README, in document order: Markdown inline/reference images and HTML `<img>`, with relative
+ * paths resolved against the repository's default branch. Badges, shields, logos and unsafe hosts are dropped.
+ */
+export function readmeImageCandidates(readme: string, owner: string, repo: string): string[] {
+  if (!readme || !owner || !repo) return []
+  const text = readme
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/~~~[\s\S]*?~~~/g, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+  const references = new Map<string, string>()
+  for (const line of text.split(/\r?\n/)) {
+    const ref = line.match(/^\s{0,3}\[([^\]]+)\]:\s*<?([^\s>]+)>?/i)
+    if (ref) references.set(ref[1].trim().toLowerCase(), ref[2])
+  }
+  const out: string[] = []
+  const seen = new Set<string>()
+  const add = (src: string, alt: string) => {
+    const url = resolveImageUrl(src, owner, repo)
+    if (!url || seen.has(url) || isDecorationImage(url, alt)) return
+    seen.add(url)
+    out.push(url)
+  }
+  const attr = (attrs: string, name: string) => {
+    const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(attrs)
+    return match ? match[1] ?? match[2] ?? match[3] ?? "" : ""
+  }
+  const pattern =
+    /!\[([^\]]*)\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)|!\[([^\]]*)\]\[([^\]]*)\]|<img\b([^>]*)>/gi
+  for (const match of text.matchAll(pattern)) {
+    if (match[6] !== undefined) {
+      add(attr(match[6], "src"), attr(match[6], "alt"))
+      continue
+    }
+    if (match[4] !== undefined) {
+      const key = (match[5] || match[4]).trim().toLowerCase()
+      const ref = references.get(key)
+      if (ref) add(ref, match[4])
+      continue
+    }
+    add(match[2] ?? match[3] ?? "", match[1] ?? "")
+  }
+  return out
+}

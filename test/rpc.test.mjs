@@ -400,7 +400,7 @@ try {
   assert.deepEqual(tuiRows.items.map((item) => item.name).sort(), ["mixed-side", "tui-side"], "tui filter keeps only CLI-capable plugins")
   assert.equal(tuiRows.counts.host.tui, 2, "host.tui count matches the CLI-compatible filter")
 
-  const found = await call("npmSearch", { query: "memory", limit: 10 })
+  const found = await call("npmSearch", { query: "memory", limit: 10, offset: 0 })
   assert.ok(decodeURIComponent(lastSearch).includes("memory opencode plugin"), "npm search uses full text instead of a keyword all unlisted packages lack")
   assert.deepEqual(
     found.items.map((item) => item.name),
@@ -423,6 +423,15 @@ try {
   assert.equal(tuiHit.tuiOnly, true, "npm search classifies a TUI-only package")
   assert.equal(tuiHit.description, "TUI only plugin", "npm search uses the package description")
   assert.equal(textHit.description, "OpenCode plugin using plain host hooks", "plugin wording without an OpenCode dependency is accepted")
+  assert.equal(found.total, 3, "npm search reports the total before slicing")
+  const foundSecond = await call("npmSearch", { query: "memory", limit: 1, offset: 1 })
+  assert.deepEqual(foundSecond.items.map((item) => item.name), ["unlisted-text-plugin"], "npm search slices by offset")
+  assert.equal(foundSecond.total, 3, "npm search keeps the same total on later pages")
+  const foundLast = await call("npmSearch", { query: "memory", limit: 1, offset: 2 })
+  assert.deepEqual(foundLast.items.map((item) => item.name), ["unlisted-tui"], "npm search returns the last page")
+  const foundPast = await call("npmSearch", { query: "memory", limit: 10, offset: 10 })
+  assert.deepEqual(foundPast.items, [], "npm search past the end returns an empty page")
+  assert.equal(foundPast.total, 3, "past-the-end page keeps the total")
 
   // A regular package still installs into opencode.jsonc and must load in the server runtime.
   let started = await call("install", { name: "server-pkg" })
@@ -572,8 +581,55 @@ try {
   assert.deepEqual(JSON.parse(await readFile(jsonPath, "utf8")).plugins, ["target-pkg@1.0.0"], "valid empty array in opencode.json receives the plugin")
   await rm(jsonPath)
 
-  const installedNow = await call("npmSearch", { query: "tui", limit: 10 })
+  const installedNow = await call("npmSearch", { query: "tui", limit: 10, offset: 0 })
   assert.equal(installedNow.items.find((item) => item.name === "unlisted-tui")?.installed, false, "npm search keeps unlisted packages separate")
+
+  // Display previews: README content image first, GitHub's generated social preview second, otherwise no image.
+  const previewFetches = []
+  const textResponse = (text) => ({ ok: true, status: 200, headers: new Headers({ "content-type": "text/plain" }), text: async () => text })
+  const imageHead = (type = "image/png", length = "5000") => ({
+    ok: true,
+    status: 200,
+    headers: new Headers({ "content-type": type, "content-length": length }),
+  })
+  globalThis.fetch = async (url, init = {}) => {
+    const href = String(url)
+    previewFetches.push(`${init.method || "GET"} ${href}`)
+    if (href.includes("registry.npmjs.org/preview-ok/latest")) {
+      return { ok: true, status: 200, json: async () => ({ version: "1.0.0", repository: "github:acme/preview-ok" }) }
+    }
+    if (href.includes("registry.npmjs.org/preview-fallback/latest")) {
+      return { ok: true, status: 200, json: async () => ({ version: "1.0.0", repository: "acme/preview-fallback" }) }
+    }
+    if (href.includes("registry.npmjs.org/preview-none/latest")) {
+      return { ok: true, status: 200, json: async () => ({ version: "1.0.0", description: "no repository" }) }
+    }
+    if (href === "https://raw.githubusercontent.com/acme/preview-ok/HEAD/README.md") {
+      return textResponse("![Logo](assets/logo.png)\n![Badge](https://img.shields.io/npm/v/x)\n![Demo](assets/demo.png)\n<img src=\"assets/other.png\">")
+    }
+    if (href === "https://raw.githubusercontent.com/acme/preview-fallback/HEAD/README.md") {
+      return textResponse("# No screenshots")
+    }
+    if (href === "https://raw.githubusercontent.com/acme/preview-fallback/HEAD/readme.md") return { ok: false, status: 404, headers: new Headers() }
+    if (href === "https://raw.githubusercontent.com/acme/preview-ok/HEAD/assets/demo.png" && init.method === "HEAD") return imageHead()
+    if (href === "https://opengraph.githubassets.com/1/acme/preview-fallback" && init.method === "HEAD") return imageHead()
+    if (init.method === "HEAD") return { ok: false, status: 404, headers: new Headers() }
+    return { ok: false, status: 404, headers: new Headers() }
+  }
+  const previewResults = await call("previews", { names: ["preview-ok", "preview-fallback", "preview-none", "bad name!", "preview-ok"] })
+  assert.deepEqual(
+    previewResults.items,
+    [
+      { name: "preview-ok", image: "https://raw.githubusercontent.com/acme/preview-ok/HEAD/assets/demo.png" },
+      { name: "preview-fallback", image: "https://opengraph.githubassets.com/1/acme/preview-fallback" },
+      { name: "preview-none", image: null },
+    ],
+    "previews prefer the first README content image, then social preview, and dedupe/validate names",
+  )
+  const previewFetchesAfter = previewFetches.length
+  const cachedPreview = await call("previews", { names: ["preview-ok"] })
+  assert.equal(cachedPreview.items[0].image, "https://raw.githubusercontent.com/acme/preview-ok/HEAD/assets/demo.png", "preview cache returns the image")
+  assert.equal(previewFetches.length, previewFetchesAfter, "cached previews do not fetch again")
   globalThis.fetch = previousFetch
   console.log("rpc contract checks passed")
 } finally {

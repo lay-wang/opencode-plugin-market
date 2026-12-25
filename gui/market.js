@@ -3,7 +3,9 @@
 const ui = require("@opencode/ui")
 const { rpc, compact, errorText, messageOf } = require("./lib")
 
-const PAGE = 50
+const PAGE = 12
+const NPM_PAGE = 12
+const PREVIEW_HEIGHT = 110
 const JOB_WAIT_MS = 11 * 60 * 1000
 
 /** The settings page: discover, install, update and remove catalog plugins. */
@@ -11,6 +13,7 @@ function registerMarket(ctx, shared) {
   const { changed, I18n, Server, Dialog, Store, System, Layout, header, listsStore } = shared
   const T = (key, args) => I18n.T(key, args)
   const editor = ctx.CreateEditor("")
+  const Images = ctx.GetService("Images")
 
   const state = {
     tab: "discover",
@@ -25,18 +28,79 @@ function registerMarket(ctx, shared) {
     categories: [],
     counts: null,
     total: 0,
+    page: 1,
     at: 0,
     loading: true,
-    more: false,
     busy: null,
     error: null,
     loadError: null,
     updates: [],
     updating: null,
-    npm: { hits: [], loading: false, error: null, searched: false, more: false, limit: 20, canMore: false },
+    npm: { hits: [], total: 0, page: 1, loading: false, error: null, searched: false },
     started: false,
   }
   let loadSeq = 0
+
+  // Preview images exist only for the current page; old handles are released when another page loads.
+  let previewSeq = 0
+  let previewIds = new Map()
+  const clearPreviews = () => {
+    previewSeq++
+    if (Images) {
+      for (const id of new Set(previewIds.values())) {
+        try {
+          Images.Release(id)
+        } catch {}
+      }
+    }
+    previewIds = new Map()
+  }
+  const loadPreviews = async (rows) => {
+    clearPreviews()
+    const names = [...new Set(rows.map((entry) => entry.name))].slice(0, 20)
+    if (!Images || !names.length) {
+      if (names.length) changed.Fire()
+      return
+    }
+    const seq = previewSeq
+    try {
+      const result = await rpc(Server, "previews", { names })
+      if (seq !== previewSeq) return
+      const next = new Map()
+      for (const item of result.items || []) {
+        if (!item || typeof item.image !== "string" || !/^https:\/\//i.test(item.image)) continue
+        try {
+          const id = Images.Load(item.image, { maxSize: 512 })
+          if (id) next.set(item.name, id)
+        } catch {}
+      }
+      previewIds = next
+      changed.Fire()
+    } catch {}
+  }
+  const previewVersion = () => {
+    if (!Images || !previewIds.size) return "previews:none"
+    return [...previewIds.entries()]
+      .map(([name, id]) => {
+        let status = "failed"
+        try {
+          status = Images.State(id).status
+        } catch {}
+        return `${name}:${status}`
+      })
+      .join("|")
+  }
+  const previewNode = (name) => {
+    if (!Images) return null
+    const id = previewIds.get(name)
+    if (!id) return null
+    try {
+      if (Images.State(id).status !== "loaded") return null
+    } catch {
+      return null
+    }
+    return ui.image({ key: `preview-${name}`, image: id, w: "full", h: PREVIEW_HEIGHT, fit: "cover", radius: 6 })
+  }
 
   const lists = () => {
     const value = listsStore.Get()
@@ -99,11 +163,11 @@ function registerMarket(ctx, shared) {
     state.error = result.ok ? null : result.error ? errorText(result.error, T) : T("failed")
   }
 
-  const load = async (append = false, refresh = false) => {
+  const load = async (targetPage = state.page, refresh = false) => {
     if (state.tab === "npm") return loadNpm()
     const mine = ++loadSeq
-    if (append) state.more = true
-    else state.loading = true
+    const page = Math.max(1, Math.floor(targetPage) || 1)
+    state.loading = true
     if (state.started) changed.Fire()
     try {
       const current = lists()
@@ -115,68 +179,73 @@ function registerMarket(ctx, shared) {
         dir: state.dir,
         hidden: state.tab === "hidden" ? [] : current.hidden,
         only: state.tab === "favorites" ? current.favorites : state.tab === "hidden" ? current.hidden : null,
-        offset: append ? state.rows.length : 0,
+        offset: (page - 1) * PAGE,
         limit: PAGE,
         refresh,
       })
       if (mine !== loadSeq) return
-      state.rows = append ? [...state.rows, ...next.items] : next.items
+      const pages = Math.max(1, Math.ceil(next.total / PAGE))
+      if (page > pages) {
+        state.loading = false
+        return await load(pages, refresh)
+      }
+      state.page = page
+      state.rows = next.items
       state.categories = next.categories
       state.counts = next.counts
       state.total = next.total
       state.at = next.at
       state.loadError = null
+      void loadPreviews(next.items)
     } catch (error) {
       if (mine === loadSeq) showLoadError(error)
     } finally {
       if (mine === loadSeq) {
         state.loading = false
-        state.more = false
         changed.Fire()
       }
     }
   }
 
+  const searchNow = () => (state.tab === "npm" ? loadNpm(1) : load(1))
+
   // The editor's own signals are what the host fires while typing / on Enter; filter as the text settles.
   let searchTimer
   editor.Changed.Connect(() => {
     clearTimeout(searchTimer)
-    searchTimer = setTimeout(() => void load(), state.tab === "npm" ? 450 : 180)
+    searchTimer = setTimeout(() => void searchNow(), state.tab === "npm" ? 450 : 180)
   })
   editor.Submitted.Connect(() => {
     clearTimeout(searchTimer)
-    void load()
+    void searchNow()
   })
 
   // The npm tab: OpenDock-unlisted packages, searched by full text and ranked by downloads plus GitHub stars.
-  const NPM_PAGE = 20
-  const NPM_MAX = 60
-  const loadNpm = async (append = false) => {
+  const loadNpm = async (targetPage = state.npm.page) => {
     const mine = ++loadSeq
-    const requestLimit = append ? Math.min(state.npm.limit + NPM_PAGE, NPM_MAX) : NPM_PAGE
-    if (append) {
-      state.npm.more = true
-    } else {
-      state.npm.loading = true
-      state.npm.error = null
-    }
+    const page = Math.max(1, Math.floor(targetPage) || 1)
+    state.npm.loading = true
+    state.npm.error = null
     if (state.started) changed.Fire()
     try {
-      const next = await rpc(Server, "npmSearch", { query: editor.Text().trim(), limit: requestLimit })
+      const next = await rpc(Server, "npmSearch", { query: editor.Text().trim(), limit: NPM_PAGE, offset: (page - 1) * NPM_PAGE })
       if (mine !== loadSeq) return
-      state.npm.hits = next.items
-      state.npm.searched = true
-      state.npm.limit = requestLimit
-      state.npm.canMore = next.items.length >= requestLimit && requestLimit < NPM_MAX
-    } catch (error) {
-      if (mine === loadSeq) {
-        if (append) state.error = errorText(messageOf(error), T)
-        else state.npm.error = errorText(messageOf(error), T)
+      const total = Number.isFinite(next.total) ? next.total : next.items.length
+      const pages = Math.max(1, Math.ceil(total / NPM_PAGE))
+      if (page > pages) {
+        state.npm.loading = false
+        return await loadNpm(pages)
       }
+      state.npm.page = page
+      state.npm.hits = next.items
+      state.npm.total = total
+      state.npm.searched = true
+      void loadPreviews(next.items)
+    } catch (error) {
+      if (mine === loadSeq) state.npm.error = errorText(messageOf(error), T)
     } finally {
       if (mine === loadSeq) {
         state.npm.loading = false
-        state.npm.more = false
         changed.Fire()
       }
     }
@@ -272,12 +341,15 @@ function registerMarket(ctx, shared) {
     state.minStars = null
     state.sort = "score"
     state.dir = "desc"
-    void load()
+    state.page = 1
+    void load(1)
   }
 
   const switchTab = (next) => {
     if (next === state.tab) return
     state.tab = next
+    state.page = 1
+    state.npm.page = 1
     state.error = null
     state.loadError = null
     void load()
@@ -286,6 +358,61 @@ function registerMarket(ctx, shared) {
   const zh = () => I18n.Locale().id.startsWith("zh")
   const descOf = (entry) => (zh() ? entry.descriptionZh || entry.description : entry.description)
   const labelOf = (item) => (zh() ? item.labelZh || item.label : item.label)
+
+  const pageList = (page, pages) => {
+    if (pages <= 7) return Array.from({ length: pages }, (_, index) => index + 1)
+    const wanted = new Set([1, pages, page - 1, page, page + 1])
+    if (page <= 3) [2, 3, 4].forEach((n) => wanted.add(n))
+    if (page >= pages - 2) [pages - 3, pages - 2, pages - 1].forEach((n) => wanted.add(n))
+    const sorted = [...wanted].filter((n) => n >= 1 && n <= pages).sort((a, b) => a - b)
+    const out = []
+    sorted.forEach((n, index) => {
+      if (index && n - sorted[index - 1] > 1) out.push("gap")
+      out.push(n)
+    })
+    return out
+  }
+
+  const pager = (key, total, page, size, loading, go) => {
+    const pages = Math.max(1, Math.ceil(total / size))
+    if (total <= size || pages <= 1) return null
+    const from = (page - 1) * size + 1
+    const to = Math.min(page * size, total)
+    return ui.row(
+      { key: `pager-${key}`, w: "full", gap: 6, align: "center", justify: "center", wrap: true, mt: 6 },
+      [
+        ui.text(T("pageInfo", { from, to, total }), { key: `page-info-${key}`, size: 12, color: "text-weaker" }),
+        ui.button({
+          key: `page-prev-${key}`,
+          text: `‹ ${T("prevPage")}`,
+          size: "small",
+          variant: "neutral",
+          disabled: loading || page <= 1,
+          onPress: () => go(page - 1),
+        }),
+        ...pageList(page, pages).map((entry, index) =>
+          entry === "gap"
+            ? ui.text("…", { key: `page-gap-${key}-${index}`, size: 12, color: "text-weaker" })
+            : ui.button({
+                key: `page-${key}-${entry}`,
+                text: String(entry),
+                size: "small",
+                variant: entry === page ? "contrast" : "neutral",
+                disabled: loading || entry === page,
+                onPress: () => go(entry),
+              }),
+        ),
+        ui.button({
+          key: `page-next-${key}`,
+          text: `${T("nextPage")} ›`,
+          size: "small",
+          variant: "neutral",
+          disabled: loading || page >= pages,
+          onPress: () => go(page + 1),
+        }),
+      ],
+    )
+  }
 
   // --- dialogs ---
 
@@ -375,7 +502,8 @@ function registerMarket(ctx, shared) {
             variant: current === value ? "contrast" : "neutral",
             onPress: () => {
               set(value)
-              void load()
+              state.page = 1
+              void load(1)
             },
           })
 
@@ -443,6 +571,7 @@ function registerMarket(ctx, shared) {
     return ui.col(
       { key: `card-${entry.name}`, w: "full", gap: 8, pad: 12, radius: 8, border: "border-weak", borderWidth: 1, fill: "surface-1" },
       [
+        previewNode(entry.name),
         ui.box(
           {
             key: "title",
@@ -523,6 +652,7 @@ function registerMarket(ctx, shared) {
     return ui.col(
       { key: `npm-card-${hit.name}`, w: "full", gap: 8, pad: 12, radius: 8, border: "border-weak", borderWidth: 1, fill: "surface-1" },
       [
+        previewNode(hit.name),
         ui.box(
           {
             key: "title",
@@ -590,19 +720,8 @@ function registerMarket(ctx, shared) {
     if (!np.searched) return []
     if (!np.hits.length) return [ui.text(T("cli.npmEmpty"), { key: "npm-empty", size: 13, color: "text-weak", pad: 16 })]
     const out = [ui.col({ key: "npm-cards", w: "full", cols: narrow ? 1 : 2, gap: 10 }, np.hits.map((hit) => npmCard(hit)))]
-    if (np.canMore) {
-      out.push(
-        ui.row({ key: "npm-more-row", w: "full", justify: "center", mt: 6 }, [
-          ui.button({
-            key: "npm-more",
-            text: T("more"),
-            variant: "neutral",
-            loading: np.more,
-            onPress: () => void loadNpm(true),
-          }),
-        ]),
-      )
-    }
+    const bar = pager("npm", np.total, np.page, NPM_PAGE, np.loading, (next) => void loadNpm(next))
+    if (bar) out.push(bar)
     return out
   }
 
@@ -619,18 +738,12 @@ function registerMarket(ctx, shared) {
     } else {
       content.push(ui.col({ key: "cards", w: "full", cols: narrow ? 1 : 2, gap: 10 }, rows.map((entry) => card(entry))))
     }
-    if (!state.loading && rows.length < state.total) {
-      content.push(
-        ui.row({ key: "more-row", w: "full", justify: "center", mt: 6 }, [
-          ui.button({
-            key: "more",
-            text: `${T("more")} (${state.total - rows.length})`,
-            variant: "neutral",
-            loading: state.more,
-            onPress: () => void load(true),
-          }),
-        ]),
-      )
+    if (!state.loading) {
+      const bar = pager("catalog", state.total, state.page, PAGE, state.loading, (next) => {
+        state.page = next
+        void load(next)
+      })
+      if (bar) content.push(bar)
     }
 
     return ui.col({ key: "market-page", w: "full", pad: 16, gap: 12 }, [
@@ -681,9 +794,9 @@ function registerMarket(ctx, shared) {
           onPress: () => {
             state.error = null
             if (state.tab === "npm") {
-              void loadNpm()
+              void loadNpm(state.npm.page)
             } else {
-              void load(false, true)
+              void load(state.page, true)
               void refreshUpdates()
             }
           },
@@ -732,7 +845,8 @@ function registerMarket(ctx, shared) {
               variant: state.category === null ? "contrast" : "neutral",
               onPress: () => {
                 state.category = null
-                void load()
+                state.page = 1
+                void load(1)
               },
             }),
             ...cats.map((item) =>
@@ -743,7 +857,8 @@ function registerMarket(ctx, shared) {
                 variant: state.category === item.id ? "contrast" : "neutral",
                 onPress: () => {
                   state.category = state.category === item.id ? null : item.id
-                  void load()
+                  state.page = 1
+                  void load(1)
                 },
               }),
             ),
@@ -781,7 +896,7 @@ function registerMarket(ctx, shared) {
         }, 0)
       }
       const narrow = Layout.Narrow()
-      const version = `${changed.Version()}:${listsStore.Version()}:${header.Version()}:${editor.Version()}:${locale}:${narrow}`
+      const version = `${changed.Version()}:${listsStore.Version()}:${header.Version()}:${editor.Version()}:${locale}:${narrow}:${previewVersion()}`
       return view.Memo("plugin-market", version, () => renderPage(view, narrow))
     },
   })

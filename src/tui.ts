@@ -323,7 +323,7 @@ export default {
     const searchNpmFlow = async () => {
       const query = await ui.dialog.prompt({ title: T("cli.searchNpm"), description: T("cli.npmPrompt"), placeholder: "memory" })
       if (query === undefined) return
-      const result = (await rpc.npmSearch({ query, limit: 20 })) as unknown as { items: NpmHit[] }
+      const result = (await rpc.npmSearch({ query, limit: 20, offset: 0 })) as unknown as { items: NpmHit[] }
       if (!result.items.length) return void (await ui.dialog.alert({ title: T("cli.searchNpm"), message: T("cli.npmEmpty") }))
       const options = result.items.map((hit) => ({
         title: `${hit.name}${hit.version ? `@${hit.version}` : ""}${hit.installed ? " ✓" : ""}${hit.tuiOnly ? ` · ${T("tuiOnly")}` : ""}`,

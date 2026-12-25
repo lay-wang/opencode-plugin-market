@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { Market } from "./rpc.ts"
-import { addEntry, arraySpan, bareSpec, cacheSlot, core, desktop, entrySpec, localSpec, matches, newer, pairDisabled, pluginsOf, removeEntry, removePluginEntries, retargetPluginEntries, samePackage, search, sortRows, tuiOnlyExports } from "./logic.ts"
+import { addEntry, arraySpan, bareSpec, cacheSlot, core, desktop, entrySpec, localSpec, matches, newer, pairDisabled, pluginsOf, readmeImageCandidates, removeEntry, removePluginEntries, retargetPluginEntries, samePackage, search, sortRows, tuiOnlyExports } from "./logic.ts"
 import type { Filters, SortDir, SortField } from "./logic.ts"
 import fs from "node:fs/promises"
 import { spawn } from "node:child_process"
@@ -301,9 +301,10 @@ let starsPausedUntil = 0
 /** GitHub stars for a repository URL; cached so repeat searches do not spend the unauthenticated API budget again. */
 async function githubStars(repo: string | null): Promise<number> {
   const slug = repo?.match(/^https:\/\/github\.com\/([^/]+\/[^/#]+)/i)?.[1]
-  if (!slug || Date.now() < starsPausedUntil) return 0
+  if (!slug) return 0
   const hit = starsCache.get(slug)
   if (hit && Date.now() - hit.at < (hit.ok ? STARS_MS : STARS_FAIL_MS)) return hit.stars
+  if (Date.now() < starsPausedUntil) return 0
   let stars = 0
   let ok = false
   try {
@@ -325,6 +326,120 @@ async function githubStars(repo: string | null): Promise<number> {
 /** A combined popularity rank: monthly npm downloads and GitHub stars, each on a log scale. */
 const npmRank = (item: { downloads: number; stars: number }) =>
   Math.log10(item.downloads + 10) + Math.log10(item.stars + 10)
+
+/* ---------- plugin preview images ---------- */
+
+// README content image first, then GitHub's generated social preview. Only URLs are cached: no image bytes are held
+// server-side, and the cache is bounded so a long-running window cannot grow it without limit.
+const PREVIEW_OK_MS = 12 * 60 * 60 * 1000
+const PREVIEW_MISS_MS = 30 * 60 * 1000
+const PREVIEW_MAX = 1200
+const previewCache = new Map<string, { at: number; image: string | null }>()
+
+const repoParts = (repo: string | null) => repo?.match(/^https:\/\/github\.com\/([^/\s]+)\/([^/\s#?]+)\/?$/i)?.slice(1, 3) ?? null
+
+// Only these hosts are checked server-side; other https hosts are left to the desktop image loader (no SSRF).
+const VERIFY_IMAGE_HOST =
+  /^https:\/\/(?:(?:raw|user-images|private-user-images|media|objects|cloud)\.githubusercontent\.com|github\.com|opengraph\.githubassets\.com)\//i
+
+async function fetchLimitedText(url: string, maxBytes = 256 * 1024): Promise<string | null> {
+  try {
+    const res = await fetch(url, {
+      headers: { accept: "text/plain", "user-agent": "opencode-plugin-market" },
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!res.ok) return null
+    if (!res.body || typeof res.body.getReader !== "function") {
+      const text = await res.text()
+      return text.length > maxBytes ? text.slice(0, maxBytes) : text
+    }
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let total = 0
+    let text = ""
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const chunk = value as Uint8Array
+      if (total + chunk.byteLength > maxBytes) {
+        await reader.cancel().catch(() => {})
+        break
+      }
+      total += chunk.byteLength
+      text += decoder.decode(chunk, { stream: true })
+    }
+    text += decoder.decode()
+    return text
+  } catch {
+    return null
+  }
+}
+
+async function imageIsUsable(url: string): Promise<boolean> {
+  if (!VERIFY_IMAGE_HOST.test(url)) return true
+  try {
+    const res = await fetch(url, {
+      method: "HEAD",
+      redirect: "follow",
+      headers: { "user-agent": "opencode-plugin-market" },
+      signal: AbortSignal.timeout(4000),
+    })
+    if (!res.ok) return false
+    const type = (res.headers?.get?.("content-type") ?? "").toLowerCase()
+    if (type && !type.startsWith("image/")) return false
+    const length = Number(res.headers?.get?.("content-length") ?? 0)
+    return !(Number.isFinite(length) && length > 0 && length < 512)
+  } catch {
+    return false
+  }
+}
+
+async function readmePreview(repo: string): Promise<string | null> {
+  const parts = repoParts(repo)
+  if (!parts) return null
+  const [owner, name] = parts
+  const candidates: string[] = []
+  for (const file of ["README.md", "readme.md"]) {
+    const text = await fetchLimitedText(`https://raw.githubusercontent.com/${owner}/${name}/HEAD/${file}`)
+    if (!text) continue
+    candidates.push(...readmeImageCandidates(text, owner, name))
+    if (candidates.length) break
+  }
+  const checked = candidates.slice(0, 4)
+  const usable = await Promise.all(checked.map(imageIsUsable))
+  const first = usable.indexOf(true)
+  return first >= 0 ? checked[first] : null
+}
+
+async function previewImage(name: string): Promise<string | null> {
+  const hit = previewCache.get(name)
+  if (hit && Date.now() - hit.at < (hit.image ? PREVIEW_OK_MS : PREVIEW_MISS_MS)) {
+    previewCache.delete(name)
+    previewCache.set(name, hit)
+    return hit.image
+  }
+  let image: string | null = null
+  try {
+    const meta = await npmInfo(name)
+    const parts = repoParts(meta.repo)
+    if (parts) {
+      const repo = `https://github.com/${parts[0]}/${parts[1]}`
+      image = await readmePreview(repo)
+      if (!image) {
+        const social = `https://opengraph.githubassets.com/1/${parts[0]}/${parts[1]}`
+        if (await imageIsUsable(social)) image = social
+      }
+    }
+  } catch {}
+  previewCache.delete(name)
+  previewCache.set(name, { at: Date.now(), image })
+  while (previewCache.size > PREVIEW_MAX) {
+    const oldest = previewCache.keys().next().value
+    if (oldest === undefined) break
+    previewCache.delete(oldest)
+  }
+  return image
+}
 
 /* ---------- catalog ---------- */
 
@@ -787,9 +902,11 @@ export default Plugin.define({
     }
 
     /** npm plugins the OpenDock catalog does not list; only packages that declare an OpenCode surface pass. */
-    const npmSearch = async (input: { query: string; limit: number }) => {
+    const npmSearch = async (input: { query: string; limit: number; offset: number }) => {
       const query = input.query.trim()
       const limit = Math.min(Math.max(Math.floor(input.limit) || 20, 1), 60)
+      const offset = Math.max(Math.floor(input.offset) || 0, 0)
+      const maxHits = 60
       const known = new Set<string>()
       try {
         for (const entry of (await readCatalog()).items) known.add(entry.name)
@@ -827,8 +944,9 @@ export default Plugin.define({
         downloads: number
         stars: number
       }> = []
-      // Validate in batches: a keyword alone does not prove the package is an OpenCode plugin.
-      for (let i = 0; i < candidates.length && items.length < limit; i += 10) {
+      // Validate in batches: a keyword alone does not prove the package is an OpenCode plugin. The 60-hit pool is
+      // fixed before paging, so every page is sorted from the same ranked set.
+      for (let i = 0; i < candidates.length && items.length < maxHits; i += 10) {
         const batch = candidates.slice(i, i + 10)
         const checked = await Promise.all(
           batch.map(async (item) => {
@@ -847,13 +965,21 @@ export default Plugin.define({
           }),
         )
         for (const hit of checked) {
-          if (!hit || items.length >= limit || items.some((existing) => existing.name === hit.name)) continue
+          if (!hit || items.length >= maxHits || items.some((existing) => existing.name === hit.name)) continue
           items.push(hit)
         }
       }
-      // One combined rank from monthly npm downloads and GitHub stars; stars are only fetched for the hits shown.
+      // One combined rank from monthly npm downloads and GitHub stars.
       await Promise.all(items.map(async (hit) => (hit.stars = await githubStars(hit.repo))))
       items.sort((a, b) => npmRank(b) - npmRank(a) || b.downloads - a.downloads || a.name.localeCompare(b.name))
+      return { items: items.slice(offset, offset + limit), total: items.length }
+    }
+
+    /** Display previews for the packages on the current page: README content image, then GitHub social preview. */
+    const previews = async (input: { names: string[] }) => {
+      const valid = /^(@[\w.-]+\/)?[\w.-]+$/
+      const names = [...new Set(input.names.filter((name) => typeof name === "string" && valid.test(name)))].slice(0, 20)
+      const items = await Promise.all(names.map(async (name) => ({ name, image: await previewImage(name) })))
       return { items }
     }
 
@@ -1197,6 +1323,7 @@ export default Plugin.define({
       setEnabled: once(setEnabled, busy),
       removeSpec: once(removeSpec, busy),
       npmSearch,
+      previews,
       job,
     })
   },
