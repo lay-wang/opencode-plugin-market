@@ -107,7 +107,12 @@ rpc = {
   },
   async updates(input) {
     calls.push({ method: "updates", input })
-    return { items: [{ name: "opencode-mixed", current: "1.0.0", latest: "2.0.0", repo: null, pending: true }] }
+    return {
+      items: [
+        { name: "opencode-mixed", current: "1.0.0", latest: "2.0.0", repo: null, pending: true },
+        { name: "unlisted-lib", current: "1.0.0", latest: "1.5.0", repo: null, pending: true },
+      ],
+    }
   },
   async toggles() {
     return { plugins: [], skills: [] }
@@ -205,6 +210,9 @@ const installedMarket = callsOf("market").at(-1)
 assert.equal(installedMarket.input.installed, true, "installed view filters to installed plugins")
 assert.equal(installedMarket.input.opencode, null, "installed view does not restrict surfaces")
 assert.ok(selects[1].options[0].title.includes("→ 2.0.0"), "installed row shows the available version")
+const synthetic = selects[1].options.find((option) => option.value === "unlisted-lib")
+assert.ok(synthetic, "installed view includes unlisted npm plugins so they can be updated or removed")
+assert.ok(synthetic.title.includes("v1.0.0") && synthetic.title.includes("→ 1.5.0"), "unlisted row shows installed and latest versions")
 const updateActions = selects[2].options.filter((option) => option.value === "update")
 assert.equal(updateActions.length, 1, "pending update is offered as an action")
 assert.deepEqual(callsOf("update").map((call) => call.input), [{ name: "opencode-mixed" }], "update RPC called")

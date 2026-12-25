@@ -329,6 +329,9 @@ try {
     "server-pkg": { version: "1.0.0", description: "Server plugin", exports: { ".": "./src/index.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
     "cli-only-pkg": { version: "1.0.0", description: "CLI plugin", exports: { "./tui": "./src/tui.ts" }, dependencies: {} },
     "cli-upd-pkg": { version: "2.0.0", description: "CLI plugin update", exports: { "./tui": "./src/tui.ts" }, dependencies: {} },
+    "dual-cli": { version: "2.0.0", description: "CLI plugin that gains a server part", exports: { ".": "./src/index.ts", "./tui": "./src/tui.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
+    "flip-cli": { version: "2.0.0", description: "Server plugin that becomes CLI-only", exports: { "./tui": "./src/tui.ts" }, dependencies: {} },
+    "dup-install": { version: "2.0.0", description: "Server plugin update", exports: { ".": "./src/index.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
   }
   globalThis.fetch = async (url) => {
     const href = String(url)
@@ -351,6 +354,9 @@ try {
     if (name === "server-pkg") {
       runtime = [{ id: "server-pkg", source: { target: "server-pkg@1.0.0", version: "1.0.0" }, state: { status: "active" } }]
     }
+    if (name === "dup-install") {
+      runtime = [{ id: "dup-install", source: { target: "dup-install@2.0.0", version: "2.0.0" }, state: { status: "active" } }]
+    }
     return { ok: true, status: 200, json: async () => structuredClone(latest[name] ?? {}) }
   }
   const poll = async (name, tries = 500) => {
@@ -365,6 +371,7 @@ try {
 
   const tuiRows = await call("market", { ...query, opencode: "tui", refresh: true, limit: 50 })
   assert.deepEqual(tuiRows.items.map((item) => item.name).sort(), ["mixed-side", "tui-side"], "tui filter keeps only CLI-capable plugins")
+  assert.equal(tuiRows.counts.host.tui, 2, "host.tui count matches the CLI-compatible filter")
 
   const found = await call("npmSearch", { query: "memory", limit: 10 })
   assert.deepEqual(found.items.map((item) => item.name), ["unlisted-server", "unlisted-tui"], "npm search drops catalog entries and non-plugin noise")
@@ -407,6 +414,40 @@ try {
 
   assert.deepEqual(await call("uninstall", { name: "cli-upd-pkg" }), { ok: true, error: null }, "uninstall removes a CLI-only plugin")
   assert.deepEqual(JSON.parse(await readFile(join(configDir, "cli.json"), "utf8")).plugins, ["cli-only-pkg@1.0.0"], "uninstall edited cli.json")
+
+  // Re-installing a newer version replaces the old pin instead of leaving two copies in cli.json.
+  await writeFile(join(configDir, "cli.json"), JSON.stringify({ plugins: ["cli-only-pkg@0.9.0"] }) + "\n")
+  started = await call("install", { name: "cli-only-pkg" })
+  assert.equal(started.ok, true, "reinstall of a CLI-only plugin starts a job")
+  done = await poll("cli-only-pkg")
+  assert.deepEqual(done, { state: "done", ok: true, error: null, restart: true }, "reinstall succeeds")
+  assert.deepEqual(JSON.parse(await readFile(join(configDir, "cli.json"), "utf8")).plugins, ["cli-only-pkg@1.0.0"], "reinstall replaced the older pin")
+  // The same holds for a normal plugin in opencode.jsonc.
+  await writeFile(configPath, '{\n  "plugins": [\n    "dup-install@1.0.0"\n  ]\n}\n')
+  started = await call("install", { name: "dup-install" })
+  assert.equal(started.ok, true, "server reinstall starts a job")
+  done = await poll("dup-install")
+  assert.deepEqual(done, { state: "done", ok: true, error: null }, "server reinstall succeeds")
+  assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")).plugins, ["dup-install@2.0.0"], "server reinstall replaced the older pin")
+  await writeFile(configPath, '{\n  "plugins": []\n}\n')
+
+  // A plugin listed in cli.json stays there even when its new version also gains a server export.
+  await writeFile(join(configDir, "cli.json"), JSON.stringify({ plugins: ["dual-cli@1.0.0"] }) + "\n")
+  started = await call("update", { name: "dual-cli" })
+  assert.equal(started.ok, true, "dual-export CLI update starts a job")
+  done = await poll("dual-cli")
+  assert.deepEqual(done, { state: "done", ok: true, error: null, restart: true }, "CLI entry updates without server runtime verification")
+  assert.deepEqual(JSON.parse(await readFile(join(configDir, "cli.json"), "utf8")).plugins, ["dual-cli@2.0.0"], "CLI entry stays in cli.json")
+
+  // A server plugin whose new version is CLI-only moves to cli.json instead of staying unloadable in opencode.jsonc.
+  await writeFile(configPath, '{\n  "plugins": [\n    "flip-cli@1.0.0"\n  ]\n}\n')
+  runtime = [{ id: "flip-cli", source: { target: "flip-cli@1.0.0", version: "1.0.0" }, state: { status: "active" } }]
+  started = await call("update", { name: "flip-cli" })
+  assert.equal(started.ok, true, "server-to-CLI update starts a job")
+  done = await poll("flip-cli")
+  assert.deepEqual(done, { state: "done", ok: true, error: null, restart: true }, "server-to-CLI update succeeds")
+  assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")).plugins, [], "server config no longer lists the CLI-only version")
+  assert.deepEqual(JSON.parse(await readFile(join(configDir, "cli.json"), "utf8")).plugins, ["dual-cli@2.0.0", "flip-cli@2.0.0"], "CLI-only version moved to cli.json")
 
   const installedNow = await call("npmSearch", { query: "tui", limit: 10 })
   assert.equal(installedNow.items.find((item) => item.name === "unlisted-tui")?.installed, false, "npm search keeps unlisted packages separate")

@@ -45,8 +45,9 @@ const systemLocale = (): string => {
 }
 
 const language = () => {
-  const tag = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || systemLocale()
-  return tag.toLowerCase().startsWith("zh") ? "zh" : "en"
+  const tag = (process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || systemLocale()).toLowerCase()
+  if (!tag.startsWith("zh")) return "en"
+  return /^zh[-_](tw|hk|mo)\b|hant/.test(tag) ? "zht" : "zh"
 }
 
 const readMessages = (name: string): Record<string, string> => {
@@ -163,9 +164,11 @@ export default {
     }
 
     const entrySummary = (entry: Entry) => {
-      const text = language() === "zh" ? entry.descriptionZh || entry.description : entry.description
+      const text = language() !== "en" ? entry.descriptionZh || entry.description : entry.description
       const tag = entry.tuiOnly ? ` · ${T("tuiOnly")}` : ""
-      return `${entry.name}@${entry.version} · ${entry.owner} · ★ ${entry.stars}${tag} — ${clip(text, 90)}`
+      const name = entry.version ? `${entry.name}@${entry.version}` : entry.name
+      const meta = [entry.owner, entry.stars ? `★ ${entry.stars}` : ""].filter(Boolean).join(" · ")
+      return `${name}${meta ? ` · ${meta}` : ""}${tag} — ${clip(text, 90)}`
     }
 
     const pickEntry = async (list: Entry[], initial = ""): Promise<Entry | undefined> => {
@@ -267,8 +270,32 @@ export default {
         refresh: false,
       })) as { items: Entry[] }
       const current = await loadUpdates(true)
-      const rows = list.items
+      const rows = [...list.items]
+      const seen = new Set(rows.map((entry) => entry.name))
+      // Plugins installed by npm search or by package name are not in the catalog; still let them update/uninstall here.
+      for (const item of current) {
+        if (seen.has(item.name)) continue
+        seen.add(item.name)
+        rows.push({
+          name: item.name,
+          title: item.name,
+          version: item.current ?? "",
+          owner: "",
+          description: T("cli.npmSource"),
+          descriptionZh: T("cli.npmSource"),
+          stars: 0,
+          downloads: 0,
+          score: 0,
+          category: "",
+          label: "",
+          labelZh: "",
+          keywords: "",
+          tuiOnly: false,
+          installed: true,
+        })
+      }
       if (!rows.length) return void (await ui.dialog.alert({ title: T("installedOnly"), message: T("empty") }))
+      const latest = new Map(current.map((item): [string, string | null] => [item.name, item.current]))
       const pending = new Map(current.filter((item) => item.pending).map((item): [string, UpdateInfo] => [item.name, item]))
       const selected = await ui.dialog.select<string>({
         title: `${T("installedOnly")} (${rows.length})`,
@@ -276,7 +303,7 @@ export default {
         options: rows.map((entry) => {
           const update = pending.get(entry.name)
           return {
-            title: `${entry.title} v${entry.version}${update?.latest ? ` → ${update.latest}` : ""}`,
+            title: `${entry.title} v${latest.get(entry.name) ?? entry.version}${update?.latest ? ` → ${update.latest}` : ""}`,
             value: entry.name,
             description: entrySummary(entry),
           }

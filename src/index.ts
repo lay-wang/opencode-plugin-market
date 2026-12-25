@@ -563,7 +563,7 @@ export default Plugin.define({
             none: count((entry) => entry.opencode === null),
           },
           host: {
-            tui: count((entry) => !desktop(entry.surfaces)),
+            tui: count((entry) => (entry.opencode === "v2" || entry.opencode === "both") && entry.surfaces.includes("tui")),
           },
           days: {
             d1: count((entry) => entry.pushedAt >= today() - 1 * 86_400_000),
@@ -611,6 +611,23 @@ export default Plugin.define({
         await download(["plugin", "add", spec])
         // A package that exports only `./tui` is a CLI plugin: OpenCode loads it from cli.json, never from the server.
         const target = tuiOnly ? await cliTarget() : await writeTarget()
+        // Re-installing a newer version replaces the earlier pin instead of listing the package twice.
+        for (const item of await readConfigs(true)) {
+          const olds = (pluginsOf(item.src) as unknown[]).filter(
+            (entry): entry is string =>
+              typeof entry === "string" && !entry.startsWith("-") && samePackage(bareSpec(entry), input.name) && entry !== spec,
+          )
+          if (!olds.length) continue
+          await patchConfig(
+            item.path,
+            (src) => {
+              let out = src
+              for (const old of olds) out = removeEntry(out, old)
+              return out
+            },
+            (before) => before.filter((entry) => !olds.includes(entry as string)),
+          )
+        }
         await patchConfig(target, (src) => (pluginsOf(src).includes(spec) ? src : addEntry(src, spec)), (before) => [...before, spec])
         if (tuiOnly) return { ok: true, error: null, restart: true }
         if (!(await settle(input.name, true, 90_000))) return { ok: false, error: "err.notLoaded" }
@@ -740,6 +757,25 @@ export default Plugin.define({
         const next = `${input.name}@${version}`
         if (sources.every((item) => item.specs.every((entry) => entry === next))) throw new Error("err.alreadyCurrent")
         await download(["plugin", "add", next])
+        // Where a plugin is listed decides how it is verified; the new version's exports decide if it must move.
+        const cliOnly = sources.every((item) => item.path === cliPath)
+        if (tuiOnly && !cliOnly) {
+          // The new version is CLI-only: move it out of the server config, which can never load it.
+          for (const item of sources) {
+            await editConfig(
+              written,
+              item.path,
+              (src) => {
+                let out = src
+                for (const old of item.specs) out = removeEntry(out, old)
+                return out
+              },
+              (before) => before.filter((entry) => !item.specs.includes(entry as string)),
+            )
+          }
+          await patchConfig(await cliTarget(), (src) => (pluginsOf(src).includes(next) ? src : addEntry(src, next)), (before) => [...before, next])
+          return { ok: true, error: null, restart: true }
+        }
         // Every copy changes to the pinned spec; a file already holding only it is left alone.
         for (const item of sources) {
           if (item.specs.every((entry) => entry === next)) continue
@@ -754,8 +790,8 @@ export default Plugin.define({
             (beforeEntries) => [...item.specs.reduce((entries, old) => removeOne(entries, old), beforeEntries), next],
           )
         }
-        // A CLI-only plugin is never loaded by the server, so the config edit is the whole update.
-        if (tuiOnly) return { ok: true, error: null, restart: true }
+        // A plugin listed in cli.json is loaded by the terminal client; the server runtime never sees it.
+        if (cliOnly) return { ok: true, error: null, restart: true }
         const after = await waitVersion(next, before, 20_000)
         const loaded = find(await list(), input.name)
         if (loaded && loaded.state.status !== "active") {
