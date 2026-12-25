@@ -561,15 +561,7 @@ const decodeEntities = (text: string) =>
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
 
-const isPublicHost = (hostname: string) => {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "")
-  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) return false
-  if (host === "::1" || host === "::" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")) return false
-  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
-  if (!ipv4) return true
-  const [a, b] = [Number(ipv4[1]), Number(ipv4[2])]
-  return !(a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168))
-}
+const GITHUB_IMAGE_HOSTS = new Set(["raw.githubusercontent.com", "user-images.githubusercontent.com", "camo.githubusercontent.com", "github.com"])
 
 const resolveImageUrl = (src: string, owner: string, repo: string): string | null => {
   let value = decodeEntities(src).trim()
@@ -593,7 +585,7 @@ const resolveImageUrl = (src: string, owner: string, repo: string): string | nul
   } catch {
     return null
   }
-  if (url.username || url.password || !isPublicHost(url.hostname)) return null
+  if (url.username || url.password || !GITHUB_IMAGE_HOSTS.has(url.hostname.toLowerCase())) return null
   url.hash = ""
   return url.toString()
 }
@@ -631,8 +623,11 @@ const isDecorationImage = (url: string, alt: string) => {
 type ReadmeImage = {
   url: string
   alt: string
+  title: string
   heading: string
+  nearby: string
   index: number
+  order: number
   width: number | null
   height: number | null
 }
@@ -679,32 +674,46 @@ const scanReadmeImages = (readme: string, owner: string, repo: string): ReadmeIm
   }
   const number = (value: string) => (/^\d+$/.test(value.trim()) ? Number(value.trim()) : null)
   const out: ReadmeImage[] = []
-  const add = (raw: string, alt: string, index: number, width: number | null = null, height: number | null = null) => {
+  let order = 0
+  const add = (
+    raw: string,
+    alt: string,
+    title: string,
+    index: number,
+    nearby: string,
+    width: number | null = null,
+    height: number | null = null,
+  ) => {
     const url = resolveImageUrl(raw, owner, repo)
     if (!url) return
-    out.push({ url, alt, heading: headingAt(index), index, width, height })
+    out.push({ url, alt, title, heading: headingAt(index), nearby, index, order, width, height })
+    order++
   }
   const pattern =
-    /!\[([^\]]*)\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)|!\[([^\]]*)\]\[([^\]]*)\]|<img\b([^>]*)>/gi
+    /!\[([^\]]*)\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+(?:"([^"]*)"|'([^']*)'|\(([^)]*)\)))?\s*\)|!\[([^\]]*)\]\[([^\]]*)\]|<img\b([^>]*)>/gi
   for (const match of text.matchAll(pattern)) {
     const index = match.index ?? 0
-    if (match[6] !== undefined) {
+    const nearby = text.slice(Math.max(0, index - 100), Math.min(text.length, index + match[0].length + 100))
+    if (match[9] !== undefined) {
+      const attrs = match[9]
       add(
-        attr(match[6], "src"),
-        attr(match[6], "alt"),
+        attr(attrs, "src"),
+        attr(attrs, "alt"),
+        attr(attrs, "title"),
         index,
-        number(attr(match[6], "width")),
-        number(attr(match[6], "height")),
+        nearby,
+        number(attr(attrs, "width")),
+        number(attr(attrs, "height")),
       )
       continue
     }
-    if (match[4] !== undefined) {
-      const key = (match[5] || match[4]).trim().toLowerCase()
+    if (match[7] !== undefined) {
+      const key = (match[8] || match[7]).trim().toLowerCase()
       const ref = references.get(key)
-      if (ref) add(ref, match[4], index)
+      if (ref) add(ref, match[7], "", index, nearby)
       continue
     }
-    add(match[2] ?? match[3] ?? "", match[1] ?? "", index)
+    add(match[2] ?? match[3] ?? "", match[1] ?? "", match[4] ?? match[5] ?? match[6] ?? "", index, nearby)
   }
   return out
 }
@@ -724,34 +733,51 @@ export function readmeImageCandidates(readme: string, owner: string, repo: strin
   return out
 }
 
-// Screenshots and demos make a card understandable; banners, logos, charts and badges do not. Assets with these words
-// in the file name or alt text are never chosen as previews.
+// dsh-market's README screenshot selection wording, extended for our catalog. Preview media should show the product;
+// banners, charts, diagrams, badges, logos and tiny icons are never chosen as previews.
 const nonPreviewToken =
-  /(^|[^a-z0-9])(banner|banners|hero|cover|coverimage|waitlist|promo|promotion|sponsor|sponsors|wordmark|chart|charts|graph|graphs|plot|plots|benchmark|benchmarks|diagram|diagrams|architecture|flowchart|flowcharts|uml|star-history|starhistory|social|opengraph|tracking|pixel|pixels)([^a-z0-9]|$)/i
+  /(^|[^a-z0-9])(banner|banners|hero|cover|coverimage|waitlist|promo|promotion|sponsor|sponsors|wordmark|chart|charts|graph|graphs|plot|plots|benchmark|benchmarks|diagram|diagrams|architecture|flow|flows|flowchart|flowcharts|uml|star-history|starhistory|social|opengraph|tracking|pixel|pixels|tests?|test-results?|coverage)([^a-z0-9]|$)/i
+
+const PREVIEW_WORDS = /(?:preview|screen[ -]?shots?|shots?|demo|showcase|gallery|theme|skin|appearance|效果|预览|截图|演示|展示|界面|主题|皮肤)/iu
+const FULL_PREVIEW_WORDS = /(?:full|overview|home|main|conversation|chat|workspace|dashboard|完整|主页|首页|全景|主界面)/iu
+const PARTIAL_PREVIEW_WORDS = /(?:settings?|panel|dialog|modal|picker|menu|controls?|fragment|crop|detail|配置|设置|面板|弹窗|局部|细节)/iu
+const NON_PREVIEW_WORDS =
+  /(?:badge|shield|logo|icon|avatar|sponsor|donat|fund|qr(?:code)?|wechat|qq(?:group)?|npm|build|coverage|license|status|button|favicon|徽章|图标|头像|赞助|捐赠|二维码|微信|交流群)/iu
+
+/** Score from declared or measured dimensions: a preview should look like a complete landscape interface. */
+export function previewDimensionScore(width: number, height: number): number | null {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null
+  const ratio = width / height
+  const area = width * height
+  if (width < 280 || height < 150 || area < 48_000 || ratio < 1.05 || ratio > 3.2) return null
+  let score = Math.min(28, Math.round(area / 4_000))
+  if (ratio >= 1.35 && ratio <= 2.05) score += 48
+  else if (ratio >= 1.18 && ratio <= 2.4) score += 28
+  else score += 8
+  if (width >= 320 && height >= 180) score += 14
+  return score
+}
 
 const previewScore = (image: ReadmeImage): number => {
   const { path } = imagePath(image.url)
-  const hay = `${image.heading} ${image.alt} ${path}`.toLowerCase()
-  let score = 1
-  if (/screenshots?|截图|截圖/.test(hay)) score += 8
-  if (/\bdemo\b|演示|示範/.test(hay)) score += 6
-  if (/\bpreview\b|预览|預覽/.test(hay)) score += 4
-  if (/showcase|examples?|示例|範例|walkthrough|how.?it.?works/.test(hay)) score += 4
-  if (
-    /\bui\b|interface|dashboard|panel|dialog|modal|terminal|editor|sidebar|settings|window|popup|overlay|widget|annotat|\breview\b|inbox|board/.test(
-      hay,
-    )
-  )
-    score += 3
-  if (/before.?after|result|output|feature/.test(hay)) score += 2
-  if (/\.gif(\?|$)/i.test(image.url)) score += 4
-  if (
-    /(^|[^a-z])(install(?:ation)?|setup|requirements?|license|contributing|credits|acknowledg|sponsors?|star history|benchmarks?|numbers|performance)([^a-z]|$)/i.test(
-      image.heading,
-    )
-  )
-    score -= 7
-  if (/(^|[^a-z])(tests?|coverage|workflow|pipeline|bundle|dependencies)([^a-z]|$)/i.test(`${path} ${image.alt}`)) score -= 5
+  const label = `${image.alt} ${image.title}`
+  let score = 20 + Math.max(0, 8 - image.order)
+  if (PREVIEW_WORDS.test(label)) score += 55
+  if (PREVIEW_WORDS.test(path)) score += 40
+  if (PREVIEW_WORDS.test(image.heading)) score += 32
+  if (PREVIEW_WORDS.test(image.nearby)) score += 12
+  if (FULL_PREVIEW_WORDS.test(`${label} ${path}`)) score += 35
+  if (PARTIAL_PREVIEW_WORDS.test(`${label} ${path}`)) score -= 30
+  if (NON_PREVIEW_WORDS.test(label)) score -= 140
+  if (NON_PREVIEW_WORDS.test(path)) score -= 120
+  if (NON_PREVIEW_WORDS.test(image.heading)) score -= 55
+  if (NON_PREVIEW_WORDS.test(image.nearby)) score -= 18
+  if (image.index < 500 && !PREVIEW_WORDS.test(`${label} ${path} ${image.heading}`)) score -= 20
+  if (image.width !== null && image.height !== null) {
+    score += previewDimensionScore(image.width, image.height) ?? -500
+  } else if ((image.width ?? image.height ?? Number.POSITIVE_INFINITY) < 240) {
+    score -= 100
+  }
   return score
 }
 
@@ -761,16 +787,19 @@ const previewScore = (image: ReadmeImage): number => {
  */
 export function rankReadmeImages(readme: string, owner: string, repo: string): string[] {
   const seen = new Set<string>()
-  const scored: Array<{ url: string; score: number; index: number }> = []
+  const scored: Array<{ url: string; score: number; order: number }> = []
   for (const image of scanReadmeImages(readme, owner, repo)) {
     if (isDecorationImage(image.url, image.alt) || seen.has(image.url)) continue
-    if ((image.width !== null && image.width < 140) || (image.height !== null && image.height < 70)) continue
     const { path } = imagePath(image.url)
-    if (nonPreviewToken.test(`${path} ${image.alt}`)) continue
+    if (nonPreviewToken.test(path)) continue
+    if (/(^|[^a-z])(numbers|benchmarks?|performance|architecture|diagrams?|credits|sponsors?|contributing|license|installation|setup)([^a-z]|$)/i.test(image.heading)) continue
     const score = previewScore(image)
-    if (score <= 0) continue
+    if (score < 20) continue
     seen.add(image.url)
-    scored.push({ url: image.url, score, index: image.index })
+    scored.push({ url: image.url, score, order: image.order })
   }
-  return scored.sort((a, b) => b.score - a.score || a.index - b.index).map((item) => item.url)
+  return scored
+    .sort((a, b) => b.score - a.score || a.order - b.order)
+    .slice(0, 6)
+    .map((item) => item.url)
 }

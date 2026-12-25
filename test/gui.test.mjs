@@ -146,10 +146,15 @@ const rpcResults = {
   previews: (input) => ({
     items: input.names.map((name) => ({
       name,
-      image:
-        name === "opencode-alpha" || name === "unlisted-server"
-          ? `https://raw.githubusercontent.com/acme/${name}/HEAD/demo.png`
-          : null,
+      images:
+        name === "opencode-alpha"
+          ? [
+              "https://raw.githubusercontent.com/acme/opencode-alpha/HEAD/demo.png",
+              "https://raw.githubusercontent.com/acme/opencode-alpha/HEAD/settings.png",
+            ]
+          : name === "unlisted-server"
+            ? ["https://raw.githubusercontent.com/acme/unlisted-server/HEAD/demo.png"]
+            : [],
     })),
   }),
 }
@@ -595,6 +600,39 @@ assert.equal(
   "a still-loading preview does not reserve blank space",
 )
 imageStates.set(alphaPreviewId, { status: "loaded", width: 640, height: 360 })
+
+// 4c-2) Multi-screenshot gallery: the card shows one image, clicking it opens the App Store-style viewer.
+const previewOpen = find(discoverAgain, (n) => n.props?.key === "preview-open-opencode-alpha")
+assert.ok(previewOpen, "card preview is clickable as a gallery entry point")
+previewOpen.props.onPress()
+assert.equal(openedDialogs.at(-1).id, "screenshots", "clicking the preview opens the screenshot gallery")
+const screenshotsDialog = contributions.dialogs.find((d) => d.id === "screenshots")
+assert.ok(screenshotsDialog, "screenshot gallery dialog is registered")
+let galleryTree = screenshotsDialog.render(view, {})
+assert.ok(find(galleryTree, (n) => n.type === "image" && n.props?.key === "gallery-image"), "gallery shows the active screenshot large")
+assert.ok(find(galleryTree, (n) => n.props?.key === "gallery-thumb-0"), "gallery shows thumbnail 1")
+assert.ok(find(galleryTree, (n) => n.props?.key === "gallery-thumb-1"), "gallery shows thumbnail 2")
+assert.ok(JSON.stringify(galleryTree).includes("1 / 2"), "gallery shows its position")
+const galleryNext = find(galleryTree, (n) => n.type === "button" && n.props?.key === "gallery-next")
+assert.ok(galleryNext, "gallery has a next button")
+galleryNext.props.onPress()
+galleryTree = screenshotsDialog.render(view, {})
+assert.ok(JSON.stringify(galleryTree).includes("2 / 2"), "gallery advances to the second screenshot")
+const galleryClose = find(galleryTree, (n) => n.type === "button" && n.props?.key === "gallery-close")
+assert.ok(galleryClose)
+galleryClose.props.onPress()
+
+// 4c-3) The install confirmation shows the screenshot strip; each shot opens the native image viewer.
+const alphaInstallAgain = find(discoverAgain, (n) => n.props?.key === "card-opencode-alpha")
+const alphaInstallButton = find(alphaInstallAgain, (n) => n.type === "button" && n.props?.key === "install")
+alphaInstallButton.props.onPress()
+assert.equal(openedDialogs.at(-1).id, "confirm-install")
+const confirmStrip = contributions.dialogs.find((d) => d.id === "confirm-install").render(view, { data: openedDialogs.at(-1).data })
+const shot0 = find(confirmStrip, (n) => n.type === "image" && n.props?.key === "confirm-shot-0")
+const shot1 = find(confirmStrip, (n) => n.type === "image" && n.props?.key === "confirm-shot-1")
+assert.ok(shot0 && shot1, "install confirmation shows both screenshot thumbnails")
+assert.equal(shot0.props.preview, true, "confirmation screenshots open the native full-size viewer")
+assert.equal(shot1.props.image, "image-https://raw.githubusercontent.com/acme/opencode-alpha/HEAD/settings.png", "second confirmation screenshot uses the second candidate")
 
 // 4d) Catalog lists also use numbered pages, with query changes returning to page one.
 const many = Array.from({ length: 25 }, (_, index) => entry(`opencode-page-${index}`))

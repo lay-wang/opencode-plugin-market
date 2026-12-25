@@ -605,13 +605,14 @@ try {
       return { ok: true, status: 200, json: async () => ({ version: "1.0.0", description: "no repository" }) }
     }
     if (href === "https://raw.githubusercontent.com/acme/preview-ok/HEAD/README.md") {
-      return textResponse("![Logo](assets/logo.png)\n![Badge](https://img.shields.io/npm/v/x)\n![Demo](assets/demo.png)\n<img src=\"assets/other.png\">")
+      return textResponse("![Logo](assets/logo.png)\n![Badge](https://img.shields.io/npm/v/x)\n![Demo](assets/demo.png)\n<img src=\"assets/other.png\" alt=\"Settings screenshot\">")
     }
     if (href === "https://raw.githubusercontent.com/acme/preview-fallback/HEAD/README.md") {
       return textResponse("# No screenshots\n![Banner](assets/banner.png)\n## Benchmarks\n![Chart](assets/chart.png)")
     }
     if (href === "https://raw.githubusercontent.com/acme/preview-fallback/HEAD/readme.md") return { ok: false, status: 404, headers: new Headers() }
     if (href === "https://raw.githubusercontent.com/acme/preview-ok/HEAD/assets/demo.png" && init.method === "HEAD") return imageHead()
+    if (href === "https://raw.githubusercontent.com/acme/preview-ok/HEAD/assets/other.png" && init.method === "HEAD") return imageHead()
     if (href === "https://opengraph.githubassets.com/1/acme/preview-fallback" && init.method === "HEAD") return imageHead()
     if (init.method === "HEAD") return { ok: false, status: 404, headers: new Headers() }
     return { ok: false, status: 404, headers: new Headers() }
@@ -620,11 +621,17 @@ try {
   assert.deepEqual(
     previewResults.items,
     [
-      { name: "preview-ok", image: "https://raw.githubusercontent.com/acme/preview-ok/HEAD/assets/demo.png" },
-      { name: "preview-fallback", image: null },
-      { name: "preview-none", image: null },
+      {
+        name: "preview-ok",
+        images: [
+          "https://raw.githubusercontent.com/acme/preview-ok/HEAD/assets/demo.png",
+          "https://raw.githubusercontent.com/acme/preview-ok/HEAD/assets/other.png",
+        ],
+      },
+      { name: "preview-fallback", images: [] },
+      { name: "preview-none", images: [] },
     ],
-    "previews use the first README content image, and show no image when there is none",
+    "previews rank README content images, return up to six, and return no candidates when there is none",
   )
   assert.ok(
     !previewFetches.some((line) => line.includes("opengraph.githubassets.com")),
@@ -632,7 +639,10 @@ try {
   )
   const previewFetchesAfter = previewFetches.length
   const cachedPreview = await call("previews", { names: ["preview-ok"] })
-  assert.equal(cachedPreview.items[0].image, "https://raw.githubusercontent.com/acme/preview-ok/HEAD/assets/demo.png", "preview cache returns the image")
+  assert.deepEqual(cachedPreview.items[0].images, [
+    "https://raw.githubusercontent.com/acme/preview-ok/HEAD/assets/demo.png",
+    "https://raw.githubusercontent.com/acme/preview-ok/HEAD/assets/other.png",
+  ], "preview cache returns the image candidates")
   assert.equal(previewFetches.length, previewFetchesAfter, "cached previews do not fetch again")
   globalThis.fetch = previousFetch
   console.log("rpc contract checks passed")

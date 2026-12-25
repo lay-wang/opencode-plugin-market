@@ -44,6 +44,15 @@ function registerMarket(ctx, shared) {
   // Preview images exist only for the current page; old handles are released when another page loads.
   let previewSeq = 0
   let previewIds = new Map()
+  let previewShots = new Map()
+  const imageStatus = (id) => {
+    if (!id || !Images) return "failed"
+    try {
+      return Images.State(id).status
+    } catch {
+      return "failed"
+    }
+  }
   const clearPreviews = () => {
     previewSeq++
     if (Images) {
@@ -54,6 +63,7 @@ function registerMarket(ctx, shared) {
       }
     }
     previewIds = new Map()
+    previewShots = new Map()
   }
   const loadPreviews = async (rows) => {
     clearPreviews()
@@ -67,39 +77,116 @@ function registerMarket(ctx, shared) {
       const result = await rpc(Server, "previews", { names })
       if (seq !== previewSeq) return
       const next = new Map()
+      const nextShots = new Map()
       for (const item of result.items || []) {
-        if (!item || typeof item.image !== "string" || !/^https:\/\//i.test(item.image)) continue
+        const images = Array.isArray(item?.images)
+          ? item.images.filter((src) => typeof src === "string" && /^https:\/\//i.test(src)).slice(0, 6)
+          : []
+        if (!images.length) continue
+        nextShots.set(item.name, images)
         try {
-          const id = Images.Load(item.image, { maxSize: 512 })
+          const id = Images.Load(images[0], { maxSize: 512 })
           if (id) next.set(item.name, id)
         } catch {}
       }
       previewIds = next
+      previewShots = nextShots
       changed.Fire()
     } catch {}
   }
   const previewVersion = () => {
     if (!Images || !previewIds.size) return "previews:none"
     return [...previewIds.entries()]
-      .map(([name, id]) => {
-        let status = "failed"
-        try {
-          status = Images.State(id).status
-        } catch {}
-        return `${name}:${status}`
-      })
+      .map(([name, id]) => `${name}:${imageStatus(id)}`)
       .join("|")
   }
   const previewNode = (name) => {
     if (!Images) return null
     const id = previewIds.get(name)
     if (!id) return null
-    try {
-      if (Images.State(id).status !== "loaded") return null
-    } catch {
-      return null
-    }
+    if (imageStatus(id) !== "loaded") return null
     return ui.image({ key: `preview-${name}`, image: id, w: "full", h: PREVIEW_HEIGHT, fit: "cover", radius: 6 })
+  }
+  const shotsOf = (name) => previewShots.get(name) || []
+  const previewBlock = (entry) => {
+    const image = previewNode(entry.name)
+    if (!image) return null
+    return ui.box(
+      {
+        key: `preview-open-${entry.name}`,
+        w: "full",
+        cursor: "pointer",
+        help: T("viewScreenshots"),
+        onPress: () => openGallery(entry),
+      },
+      [image],
+    )
+  }
+
+  // Fullscreen screenshot viewer for the current page's preview candidates (loaded lazily, one page at a time).
+  const gallery = { name: "", title: "", shots: [], index: 0, images: new Map() }
+  const releaseGalleryImages = () => {
+    if (Images) {
+      for (const id of new Set(gallery.images.values())) {
+        try {
+          Images.Release(id)
+        } catch {}
+      }
+    }
+    gallery.images = new Map()
+  }
+  const galleryImageId = (src, maxSize) => {
+    if (!Images) return null
+    const key = `${maxSize}:${src}`
+    let id = gallery.images.get(key)
+    if (!id) {
+      try {
+        id = Images.Load(src, { maxSize })
+      } catch {}
+      if (id) gallery.images.set(key, id)
+    }
+    return id || null
+  }
+  const openGallery = (entry, index = 0) => {
+    const shots = shotsOf(entry.name)
+    if (!shots.length) return
+    releaseGalleryImages()
+    gallery.name = entry.name
+    gallery.title = entry.title || entry.name
+    gallery.shots = shots
+    gallery.index = Math.min(Math.max(0, index), shots.length - 1)
+    Dialog.Open("screenshots")
+  }
+  const galleryGo = (next) => {
+    const total = gallery.shots.length
+    if (!total) return
+    gallery.index = ((next % total) + total) % total
+    changed.Fire()
+  }
+
+  // Thumbnail handles used by the install confirmation strip; released when that dialog closes or reopens.
+  let confirmImages = new Map()
+  const clearConfirmImages = () => {
+    if (Images) {
+      for (const id of new Set(confirmImages.values())) {
+        try {
+          Images.Release(id)
+        } catch {}
+      }
+    }
+    confirmImages = new Map()
+  }
+  const confirmImageId = (src) => {
+    if (!Images) return null
+    const key = `240:${src}`
+    let id = confirmImages.get(key)
+    if (!id) {
+      try {
+        id = Images.Load(src, { maxSize: 240 })
+      } catch {}
+      if (id) confirmImages.set(key, id)
+    }
+    return id || null
   }
 
   const lists = () => {
@@ -330,7 +417,12 @@ function registerMarket(ctx, shared) {
 
   const pick = (entry) => {
     // Every config change asks first: uninstalling also deletes downloaded copies.
-    Dialog.Open(entry.installed ? "confirm-uninstall" : "confirm-install", entry)
+    if (entry.installed) {
+      Dialog.Open("confirm-uninstall", entry)
+    } else {
+      clearConfirmImages()
+      Dialog.Open("confirm-install", { ...entry, previews: shotsOf(entry.name) })
+    }
   }
 
   const clearFilters = () => {
@@ -424,14 +516,60 @@ function registerMarket(ctx, shared) {
     render: (view, props) => {
       const entry = (props && props.data) || { name: "" }
       const locale = I18n.Locale().id
+      const shots = ((entry.previews && entry.previews.length ? entry.previews : shotsOf(entry.name)) || []).slice(0, 6)
+      const shotIds = shots.map((src) => confirmImageId(src))
+      const shotState = shotIds.map((id) => imageStatus(id)).join(",")
       return view.Memo(
         "confirm-install",
-        `${locale}:${entry.name}:${entry.unlisted ? "unlisted" : "catalog"}`,
+        `${locale}:${entry.name}:${entry.unlisted ? "unlisted" : "catalog"}:${shots.join("|")}:${shotState}`,
         () =>
           ui.frame({ key: "confirm-install", w: 460, pad: 16, gap: 12 }, [
             ui.dialogHeader({ title: T("confirmTitle") }),
             ui.text(T("confirmBody"), { size: 13, lineHeight: 20, color: "text-base", wrap: true }),
             entry.unlisted ? ui.text(T("cli.npmSource"), { size: 12, color: "status-danger", wrap: true }) : null,
+            shots.length
+              ? ui.col({ key: "confirm-shots", w: "full", gap: 6 }, [
+                  ui.text(`${T("screenshots")} (${shots.length})`, { size: 12, weight: "medium", color: "text-weak" }),
+                  ui.row(
+                    { key: "confirm-shot-row", w: "full", gap: 8, wrap: true },
+                    shots.flatMap((src, index) => {
+                      const id = shotIds[index]
+                      const status = imageStatus(id)
+                      if (status === "failed") return []
+                      if (status !== "loaded") {
+                        return [
+                          ui.box(
+                            {
+                              key: `confirm-shot-loading-${index}`,
+                              w: 110,
+                              h: 64,
+                              align: "center",
+                              justify: "center",
+                              radius: 6,
+                              border: "border-weak",
+                              borderWidth: 1,
+                              fill: "surface-1",
+                            },
+                            [ui.loader({})],
+                          ),
+                        ]
+                      }
+                      return [
+                        ui.image({
+                          key: `confirm-shot-${index}`,
+                          image: id,
+                          w: 110,
+                          h: 64,
+                          fit: "cover",
+                          radius: 6,
+                          preview: true,
+                          label: `${entry.title || entry.name} ${T("screenshots")} ${index + 1}`,
+                        }),
+                      ]
+                    }),
+                  ),
+                ])
+              : null,
             ui.col({ gap: 4 }, [
               ui.text(`opencode plugin add ${entry.name}`, { size: 12, color: "text-weak", mono: true, wrap: true }),
               ui.text(`${T("confirmSource")} registry.npmjs.org · ${T("confirmWrites")} opencode.jsonc / opencode.json / cli.json → plugins[]`, {
@@ -441,11 +579,19 @@ function registerMarket(ctx, shared) {
               }),
             ]),
             ui.row({ w: "full", gap: 8, justify: "end" }, [
-              ui.button({ text: T("cancel"), variant: "neutral", onPress: () => Dialog.Close() }),
+              ui.button({
+                text: T("cancel"),
+                variant: "neutral",
+                onPress: () => {
+                  clearConfirmImages()
+                  Dialog.Close()
+                },
+              }),
               ui.button({
                 text: T("confirmOk"),
                 variant: "contrast",
                 onPress: () => {
+                  clearConfirmImages()
                   Dialog.Close()
                   void run(entry, true)
                 },
@@ -453,6 +599,116 @@ function registerMarket(ctx, shared) {
             ]),
           ]),
       )
+    },
+  })
+
+  // App Store-style screenshot viewer: large contain-fit preview plus thumbnail strip, opened from a card preview.
+  ctx.AddDialog({
+    id: "screenshots",
+    size: "fullscreen",
+    render: (view) => {
+      const locale = I18n.Locale().id
+      const shots = gallery.shots
+      if (!shots.length) {
+        return ui.frame({ key: "screenshots-empty", w: "full", h: "full", pad: 16, gap: 12 }, [
+          ui.dialogHeader({ title: T("screenshots") }),
+          ui.text(T("previewLoadFailed"), { size: 13, color: "text-weak" }),
+        ])
+      }
+      const index = Math.min(Math.max(0, gallery.index), shots.length - 1)
+      const bigId = galleryImageId(shots[index], 1200)
+      const thumbIds = shots.map((src) => galleryImageId(src, 240))
+      const stateKey = [...gallery.images.entries()].map(([key, id]) => `${key}:${imageStatus(id)}`).join("|")
+      return view.Memo("screenshots", `${locale}:${changed.Version()}:${gallery.name}:${index}:${shots.length}:${stateKey}`, () => {
+        const bigStatus = imageStatus(bigId)
+        const bigNode =
+          bigStatus === "loaded" && bigId
+            ? ui.image({
+                key: "gallery-image",
+                image: bigId,
+                w: "full",
+                h: "full",
+                fit: "contain",
+                radius: 8,
+                preview: true,
+                label: `${gallery.title} ${T("screenshots")} ${index + 1}`,
+              })
+            : bigStatus === "loading"
+              ? ui.loader({})
+              : ui.text(T("previewLoadFailed"), { key: "gallery-failed", size: 13, color: "text-weak" })
+        return ui.frame({ key: "screenshots-dialog", w: "full", h: "full", pad: 16, gap: 12 }, [
+          ui.dialogHeader({ title: `${gallery.title} · ${T("screenshots")} ${index + 1}/${shots.length}` }),
+          ui.box(
+            {
+              key: "gallery-stage",
+              w: "full",
+              grow: 1,
+              align: "center",
+              justify: "center",
+              radius: 8,
+              border: "border-weak",
+              borderWidth: 1,
+              fill: "surface-1",
+              pad: 8,
+            },
+            [bigNode],
+          ),
+          ui.row({ key: "gallery-nav", w: "full", gap: 8, align: "center", justify: "center" }, [
+            ui.button({
+              key: "gallery-prev",
+              text: `‹ ${T("prevPage")}`,
+              size: "small",
+              variant: "neutral",
+              disabled: shots.length <= 1,
+              onPress: () => galleryGo(index - 1),
+            }),
+            ui.text(`${index + 1} / ${shots.length}`, { key: "gallery-count", size: 12, color: "text-weak" }),
+            ui.button({
+              key: "gallery-next",
+              text: `${T("nextPage")} ›`,
+              size: "small",
+              variant: "neutral",
+              disabled: shots.length <= 1,
+              onPress: () => galleryGo(index + 1),
+            }),
+          ]),
+          shots.length > 1
+            ? ui.row(
+                { key: "gallery-thumbs", w: "full", gap: 8, align: "center", scrollX: true },
+                shots.flatMap((src, i) => {
+                  const id = thumbIds[i]
+                  if (imageStatus(id) !== "loaded") return []
+                  return [
+                    ui.box(
+                      {
+                        key: `gallery-thumb-${i}`,
+                        cursor: "pointer",
+                        radius: 5,
+                        border: "border-weak",
+                        borderWidth: i === index ? 2 : 1,
+                        fill: "surface-1",
+                        help: `${i + 1}`,
+                        onPress: () => galleryGo(i),
+                      },
+                      [ui.image({ key: `gallery-thumb-image-${i}`, image: id, w: 96, h: 60, fit: "cover", radius: 4 })],
+                    ),
+                  ]
+                }),
+              )
+            : null,
+          ui.row({ key: "gallery-actions", w: "full", justify: "end" }, [
+            ui.button({
+              key: "gallery-close",
+              text: T("done"),
+              variant: "contrast",
+              onPress: () => {
+                releaseGalleryImages()
+                Dialog.Close()
+              },
+            }),
+          ]),
+        ])
+      })
     },
   })
 
@@ -574,7 +830,7 @@ function registerMarket(ctx, shared) {
     return ui.col(
       { key: `card-${entry.name}`, w: "full", gap: 8, pad: 12, radius: 8, border: "border-weak", borderWidth: 1, fill: "surface-1" },
       [
-        previewNode(entry.name),
+        previewBlock(entry),
         ui.box(
           {
             key: "title",
@@ -655,7 +911,7 @@ function registerMarket(ctx, shared) {
     return ui.col(
       { key: `npm-card-${hit.name}`, w: "full", gap: 8, pad: 12, radius: 8, border: "border-weak", borderWidth: 1, fill: "surface-1" },
       [
-        previewNode(hit.name),
+        previewBlock(hit),
         ui.box(
           {
             key: "title",

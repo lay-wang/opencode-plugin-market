@@ -264,9 +264,14 @@ assert.deepEqual(
   "readme: content images resolved and decoration/private hosts skipped",
 )
 assert.deepEqual(readmeImageCandidates("![Blob](https://github.com/acme/demo/blob/main/app.png?raw=true)", "acme", "demo"), ["https://raw.githubusercontent.com/acme/demo/main/app.png"], "readme: GitHub blob images become raw URLs")
-assert.deepEqual(readmeImageCandidates("![Remote](https://example.com/shot.webp)", "acme", "demo"), ["https://example.com/shot.webp"], "readme: external https screenshots pass")
-assert.deepEqual(readmeImageCandidates("![Remote](http://example.com/shot.png)", "acme", "demo"), ["https://example.com/shot.png"], "readme: http URLs upgrade to https")
+assert.deepEqual(readmeImageCandidates("![Remote](https://example.com/shot.webp)", "acme", "demo"), [], "readme: non-GitHub hosts are rejected")
+assert.deepEqual(readmeImageCandidates("![Remote](http://example.com/shot.png)", "acme", "demo"), [], "readme: non-GitHub http URLs are rejected")
 assert.deepEqual(readmeImageCandidates("![IP](https://10.0.0.5/shot.png)", "acme", "demo"), [], "readme: private hosts are rejected")
+assert.deepEqual(
+  readmeImageCandidates("![Camo](https://camo.githubusercontent.com/abc/example.png)", "acme", "demo"),
+  ["https://camo.githubusercontent.com/abc/example.png"],
+  "readme: GitHub image hosts are allowed",
+)
 console.log("readme preview image candidates ok")
 
 
@@ -297,3 +302,26 @@ assert.deepEqual(
   "preview ranking returns nothing when only banners, logos or charts exist",
 )
 console.log("readme preview ranking ok")
+
+
+// dsh-market-style semantic ranking: nearby prose, headings, Chinese words and declared HTML dimensions matter.
+const semanticReadme = `# Demo
+<img src="assets/top.png" width="800" height="450">
+## 界面
+<img src="assets/settings-panel.png" width="800" height="450" alt="设置面板">
+## 效果
+<img src="assets/overview.png" width="800" height="450" alt="完整界面预览">
+`
+const semanticRanked = rankReadmeImages(semanticReadme, "acme", "demo")
+assert.equal(semanticRanked[0], "https://raw.githubusercontent.com/acme/demo/HEAD/assets/overview.png", "preview ranking: complete preview beats partial settings crop")
+assert.ok(semanticRanked.includes("https://raw.githubusercontent.com/acme/demo/HEAD/assets/top.png"), "preview ranking: early plain landscape image still passes when not decorative")
+assert.equal(rankReadmeImages(`![shot](assets/demo.png)`, "acme", "demo").length, 1, "preview ranking: a later plain image passes")
+assert.deepEqual(rankReadmeImages(`![shot](assets/demo.png)`, "acme", "demo"), [
+  "https://raw.githubusercontent.com/acme/demo/HEAD/assets/demo.png",
+], "preview ranking: GitHub-relative preview URL")
+assert.equal(
+  rankReadmeImages(`![Small](assets/shot.png)\n<img src="assets/dim.png" width="100" height="100">`, "acme", "demo").filter((x) => x.endsWith("dim.png")).length,
+  0,
+  "preview ranking: tiny declared dimensions are rejected",
+)
+console.log("readme semantic ranking ok")

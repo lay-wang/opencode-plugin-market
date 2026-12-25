@@ -329,13 +329,12 @@ const npmRank = (item: { downloads: number; stars: number }) =>
 
 /* ---------- plugin preview images ---------- */
 
-// Only a README content image becomes a preview. No README image means no image at all: the text card stays compact
-// without a placeholder or an auto-generated social card. Only URLs are cached; no image bytes are held server-side,
-// and the cache is bounded so a long-running window cannot grow it without limit.
+// A README content image becomes a preview (up to six ranked candidates; no auto-generated social card or placeholder
+// when none exist). Only URLs are cached; no image bytes are held server-side, and the cache is bounded.
 const PREVIEW_OK_MS = 12 * 60 * 60 * 1000
 const PREVIEW_MISS_MS = 30 * 60 * 1000
 const PREVIEW_MAX = 1200
-const previewCache = new Map<string, { at: number; image: string | null }>()
+const previewCache = new Map<string, { at: number; images: string[] }>()
 
 const repoParts = (repo: string | null) => repo?.match(/^https:\/\/github\.com\/([^/\s]+)\/([^/\s#?]+)\/?$/i)?.slice(1, 3) ?? null
 
@@ -395,9 +394,9 @@ async function imageIsUsable(url: string): Promise<boolean> {
   }
 }
 
-async function readmePreview(repo: string): Promise<string | null> {
+async function readmePreviews(repo: string): Promise<string[]> {
   const parts = repoParts(repo)
-  if (!parts) return null
+  if (!parts) return []
   const [owner, name] = parts
   const candidates: string[] = []
   for (const file of ["README.md", "readme.md"]) {
@@ -406,36 +405,36 @@ async function readmePreview(repo: string): Promise<string | null> {
     candidates.push(...rankReadmeImages(text, owner, name))
     if (candidates.length) break
   }
-  const checked = candidates.slice(0, 4)
+  const checked = candidates.slice(0, 8)
+  if (!checked.length) return []
   const usable = await Promise.all(checked.map(imageIsUsable))
-  const first = usable.indexOf(true)
-  return first >= 0 ? checked[first] : null
+  return checked.filter((_, index) => usable[index]).slice(0, 6)
 }
 
-async function previewImage(name: string): Promise<string | null> {
+async function previewImages(name: string): Promise<string[]> {
   const hit = previewCache.get(name)
-  if (hit && Date.now() - hit.at < (hit.image ? PREVIEW_OK_MS : PREVIEW_MISS_MS)) {
+  if (hit && Date.now() - hit.at < (hit.images.length ? PREVIEW_OK_MS : PREVIEW_MISS_MS)) {
     previewCache.delete(name)
     previewCache.set(name, hit)
-    return hit.image
+    return hit.images
   }
-  let image: string | null = null
+  let images: string[] = []
   try {
     const meta = await npmInfo(name)
     const parts = repoParts(meta.repo)
     if (parts) {
       const repo = `https://github.com/${parts[0]}/${parts[1]}`
-      image = await readmePreview(repo)
+      images = await readmePreviews(repo)
     }
   } catch {}
   previewCache.delete(name)
-  previewCache.set(name, { at: Date.now(), image })
+  previewCache.set(name, { at: Date.now(), images })
   while (previewCache.size > PREVIEW_MAX) {
     const oldest = previewCache.keys().next().value
     if (oldest === undefined) break
     previewCache.delete(oldest)
   }
-  return image
+  return images
 }
 
 /* ---------- catalog ---------- */
@@ -976,7 +975,7 @@ export default Plugin.define({
     const previews = async (input: { names: string[] }) => {
       const valid = /^(@[\w.-]+\/)?[\w.-]+$/
       const names = [...new Set(input.names.filter((name) => typeof name === "string" && valid.test(name)))].slice(0, 20)
-      const items = await Promise.all(names.map(async (name) => ({ name, image: await previewImage(name) })))
+      const items = await Promise.all(names.map(async (name) => ({ name, images: await previewImages(name) })))
       return { items }
     }
 

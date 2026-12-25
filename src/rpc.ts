@@ -83,8 +83,8 @@ const NpmHit = {
 
 const Preview = {
   type: "object",
-  properties: { name: { type: "string" }, image: nullable("string") },
-  required: ["name", "image"],
+  properties: { name: { type: "string" }, images: { type: "array", items: { type: "string" } } },
+  required: ["name", "images"],
   additionalProperties: false,
 } as const
 
