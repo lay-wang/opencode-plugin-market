@@ -275,7 +275,7 @@ const lastToken = (src: string, start: number, end: number): { end: number; char
   return last
 }
 
-export function addEntry(src: string, entry: string): string {
+export function addEntry(src: string, entry: string | Record<string, unknown>): string {
   const span = arraySpan(src)
   if (!span) throw new Error("err.configNoPlugins")
   const literal = JSON.stringify(entry)

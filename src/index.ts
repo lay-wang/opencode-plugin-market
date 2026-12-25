@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { Market } from "./rpc.ts"
-import { addEntry, bareSpec, cacheSlot, core, desktop, entrySpec, localSpec, matches, newer, pairDisabled, pluginsOf, removeEntry, removePluginEntries, retargetPluginEntries, samePackage, search, sortRows, tuiOnlyExports } from "./logic.ts"
+import { addEntry, arraySpan, bareSpec, cacheSlot, core, desktop, entrySpec, localSpec, matches, newer, pairDisabled, pluginsOf, removeEntry, removePluginEntries, retargetPluginEntries, samePackage, search, sortRows, tuiOnlyExports } from "./logic.ts"
 import type { Filters, SortDir, SortField } from "./logic.ts"
 import fs from "node:fs/promises"
 import { spawn } from "node:child_process"
@@ -150,6 +150,8 @@ async function writeTarget(): Promise<string> {
   const paths = await configPaths()
   if (!paths.length) throw new Error("err.configMissing")
   for (const path of paths) if (pluginsOf(await fs.readFile(path, "utf8")).length) return path
+  // A valid empty array beats a malformed file listed first.
+  for (const path of paths) if (arraySpan(await fs.readFile(path, "utf8"))) return path
   return paths[0]
 }
 
@@ -613,6 +615,11 @@ export default Plugin.define({
         const oldString = (entry: unknown) => typeof entry === "string" && activeNamed(entry) && entry !== spec
         const oldObject = (entry: unknown) =>
           typeof entry === "object" && entry !== null && activeNamed(entry) && entrySpec(entry) !== spec
+        // If another config file holds this plugin in object form, carry its options over to the new entry.
+        const carriedObject = saved
+          .flatMap((item) => pluginsOf(item.src) as unknown[])
+          .find((entry) => typeof entry === "object" && entry !== null && activeNamed(entry))
+        const added = carriedObject ? { ...(carriedObject as Record<string, unknown>), package: spec } : spec
         // Installing a newer version replaces the earlier pin instead of listing the package twice.
         for (const item of saved) {
           const before = pluginsOf(item.src) as unknown[]
@@ -626,7 +633,7 @@ export default Plugin.define({
                 let out = removePluginEntries(src, oldString)
                 out = retargetPluginEntries(out, oldObject, spec)
                 const has = (pluginsOf(out) as unknown[]).some((entry) => activeNamed(entry) && entrySpec(entry) === spec)
-                return has ? out : addEntry(out, spec)
+                return has ? out : addEntry(out, added)
               },
               (entries) => {
                 const out: unknown[] = []
@@ -645,7 +652,7 @@ export default Plugin.define({
                     has = true
                   }
                 }
-                if (!has) out.push(spec)
+                if (!has) out.push(added)
                 return out
               },
             )
@@ -802,7 +809,7 @@ export default Plugin.define({
         if (currentSpecs.every((spec) => spec === next)) throw new Error("err.alreadyCurrent")
         await download(["plugin", "add", next])
         // Strings move to the new pin; object entries keep their options with only the package spec bumped.
-        const rewrite = (src: string) => {
+        const rewrite = (src: string, added: string | Record<string, unknown>) => {
           let out = retargetPluginEntries(
             src,
             (entry) => typeof entry === "object" && entry !== null && matchesName(entry) && entrySpec(entry) !== next,
@@ -810,9 +817,9 @@ export default Plugin.define({
           )
           out = removePluginEntries(out, (entry) => typeof entry === "string" && matchesName(entry) && entry !== next)
           const has = (pluginsOf(out) as unknown[]).some((entry) => matchesName(entry) && entrySpec(entry) === next)
-          return has ? out : addEntry(out, next)
+          return has ? out : addEntry(out, added)
         }
-        const expectRewrite = (beforeEntries: unknown[]) => {
+        const expectRewrite = (beforeEntries: unknown[], added: string | Record<string, unknown>) => {
           const out: unknown[] = []
           let has = false
           for (const entry of beforeEntries) {
@@ -828,13 +835,17 @@ export default Plugin.define({
               has = true
             }
           }
-          if (!has) out.push(next)
+          if (!has) out.push(added)
           return out
         }
         // Where a plugin is listed decides how it is verified; the new version's exports decide if it must move.
         const cliOnly = sources.every((item) => item.path === cliPath)
         if (tuiOnly && !cliOnly) {
-          // The new version is CLI-only: move it out of the server config, which can never load it.
+          // The new version is CLI-only: move it out of the server config, which can never load it; keep its options.
+          const movedObject = sources
+            .flatMap((item) => (pluginsOf(item.src) as unknown[]).filter(matchesName))
+            .find((entry) => typeof entry === "object" && entry !== null)
+          const moved = movedObject ? { ...(movedObject as Record<string, unknown>), package: next } : next
           for (const item of sources) {
             await editConfig(
               written,
@@ -843,14 +854,26 @@ export default Plugin.define({
               (beforeEntries) => beforeEntries.filter((entry) => !matchesName(entry)),
             )
           }
-          await editConfig(written, await cliTarget(), rewrite, expectRewrite)
+          await editConfig(
+            written,
+            await cliTarget(),
+            (src) => rewrite(src, moved),
+            (beforeEntries) => expectRewrite(beforeEntries, moved),
+          )
           return { ok: true, error: null, restart: true }
         }
         // Every copy changes to the pinned spec; a file already holding only it is left alone.
         for (const item of sources) {
           const entries = pluginsOf(item.src) as unknown[]
           if (entries.filter(matchesName).every((entry) => entrySpec(entry) === next)) continue
-          await editConfig(written, item.path, rewrite, expectRewrite)
+          const ownObject = entries.filter(matchesName).find((entry) => typeof entry === "object" && entry !== null)
+          const added = ownObject ? { ...(ownObject as Record<string, unknown>), package: next } : next
+          await editConfig(
+            written,
+            item.path,
+            (src) => rewrite(src, added),
+            (beforeEntries) => expectRewrite(beforeEntries, added),
+          )
         }
         // A plugin listed in cli.json is loaded by the terminal client; the server runtime never sees it.
         if (cliOnly) return { ok: true, error: null, restart: true }
@@ -985,16 +1008,21 @@ export default Plugin.define({
         if (core(bareSpec(input.spec.replace(/^-/, ""))) === SELF) throw new Error("err.self")
         saved = await readConfigs()
         // Both files may list the same package; the app merges them, so one file is not enough to remove it.
+        const targets = new Set([input.spec, `-${input.spec}`, `-${input.id}`, `-${bareSpec(input.spec)}`])
+        const match = (entry: unknown) => targets.has(entrySpec(entry))
         let removed = false
-        for (const off of [input.spec, `-${input.spec}`, `-${input.id}`, `-${bareSpec(input.spec)}`]) {
-          for (const item of saved) {
-            for (;;) {
-              const current = await fs.readFile(item.path, "utf8")
-              if (!(pluginsOf(current) as unknown[]).includes(off)) break
-              await editConfig(written, item.path, (src) => removeEntry(src, off), (before) => removeOne(before, off))
-              if ((await fs.readFile(item.path, "utf8")) === current) break
-              removed = true
-            }
+        for (const item of saved) {
+          for (;;) {
+            const current = await fs.readFile(item.path, "utf8")
+            if (!(pluginsOf(current) as unknown[]).some(match)) break
+            await editConfig(
+              written,
+              item.path,
+              (src) => removePluginEntries(src, match),
+              (before) => before.filter((entry) => !match(entry)),
+            )
+            if ((await fs.readFile(item.path, "utf8")) === current) break
+            removed = true
           }
         }
         if (!removed) throw new Error("err.notConfigured")

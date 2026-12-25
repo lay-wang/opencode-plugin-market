@@ -336,6 +336,9 @@ try {
     "fail-reinstall": { version: "2.0.0", description: "Server plugin", exports: { ".": "./src/index.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
     "obj-pkg": { version: "2.0.0", description: "Server plugin", exports: { ".": "./src/index.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
     "obj-up": { version: "2.0.0", description: "Server plugin", exports: { ".": "./src/index.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
+    "flip-obj": { version: "2.0.0", description: "Becomes CLI-only", exports: { "./tui": "./src/tui.ts" }, dependencies: {} },
+    "flip-inst": { version: "2.0.0", description: "CLI-only install", exports: { "./tui": "./src/tui.ts" }, dependencies: {} },
+    "target-pkg": { version: "1.0.0", description: "Server plugin", exports: { ".": "./src/index.ts" }, dependencies: { "@opencode/plugin": "^2.6.6" } },
   }
   globalThis.fetch = async (url) => {
     const href = String(url)
@@ -366,6 +369,9 @@ try {
     }
     if (name === "fail-reinstall") {
       runtime = [{ id: "fail-reinstall", source: { target: "fail-reinstall@2.0.0", version: "2.0.0" }, state: { status: "error", error: "boom" } }]
+    }
+    if (name === "target-pkg") {
+      runtime = [{ id: "target-pkg", source: { target: "target-pkg@1.0.0", version: "1.0.0" }, state: { status: "active" } }]
     }
     return { ok: true, status: 200, json: async () => structuredClone(latest[name] ?? {}) }
   }
@@ -500,6 +506,45 @@ try {
   runtime = []
   assert.deepEqual(await call("uninstall", { name: "obj-up" }), { ok: true, error: null }, "uninstall removes an object-form entry")
   assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")).plugins, [], "object-form entry is gone")
+
+  // Moving an object-form plugin between config files keeps its options.
+  await writeFile(configPath, objectConfig("flip-obj@1.0.0"))
+  await writeFile(join(configDir, "cli.json"), JSON.stringify({ plugins: [] }) + "\n")
+  runtime = [{ id: "flip-obj", source: { target: "flip-obj@1.0.0", version: "1.0.0" }, state: { status: "active" } }]
+  started = await call("update", { name: "flip-obj" })
+  assert.equal(started.ok, true, "object-form migration starts a job")
+  done = await poll("flip-obj")
+  assert.deepEqual(done, { state: "done", ok: true, error: null, restart: true }, "object-form migration succeeds")
+  assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")).plugins, [], "migrated object entry left the server config")
+  assert.deepEqual(JSON.parse(await readFile(join(configDir, "cli.json"), "utf8")).plugins, [{ package: "flip-obj@2.0.0", options: { x: 1 } }], "migrated object entry keeps options in cli.json")
+
+  await writeFile(configPath, objectConfig("flip-inst@1.0.0"))
+  await writeFile(join(configDir, "cli.json"), JSON.stringify({ plugins: [] }) + "\n")
+  runtime = []
+  started = await call("install", { name: "flip-inst" })
+  assert.equal(started.ok, true, "object-form install into cli.json starts a job")
+  done = await poll("flip-inst")
+  assert.deepEqual(done, { state: "done", ok: true, error: null, restart: true }, "object-form install into cli.json succeeds")
+  assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")).plugins, [], "moved object entry left opencode.jsonc")
+  assert.deepEqual(JSON.parse(await readFile(join(configDir, "cli.json"), "utf8")).plugins, [{ package: "flip-inst@2.0.0", options: { x: 1 } }], "install into cli.json carries the options")
+
+  // Toggle-dialog removal (removeSpec) also handles object-form entries.
+  await writeFile(configPath, objectConfig("obj-rm@1.0.0"))
+  runtime = []
+  assert.deepEqual(await call("removeSpec", { spec: "obj-rm@1.0.0", id: "obj-rm" }), { ok: true, error: null }, "removeSpec removes an object-form entry")
+  assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")).plugins, [], "object-form entry removed through removeSpec")
+
+  // A malformed jsonc file must not hide a valid empty plugins array in opencode.json.
+  await writeFile(configPath, '{"theme":"dark"}\n')
+  await writeFile(jsonPath, '{"plugins":[]}\n')
+  runtime = []
+  started = await call("install", { name: "target-pkg" })
+  assert.equal(started.ok, true, "install with a valid second file starts a job")
+  done = await poll("target-pkg")
+  assert.deepEqual(done, { state: "done", ok: true, error: null }, "install picks the file that has a plugins array")
+  assert.equal(await readFile(configPath, "utf8"), '{"theme":"dark"}\n', "malformed jsonc file is untouched")
+  assert.deepEqual(JSON.parse(await readFile(jsonPath, "utf8")).plugins, ["target-pkg@1.0.0"], "valid empty array in opencode.json receives the plugin")
+  await rm(jsonPath)
 
   const installedNow = await call("npmSearch", { query: "tui", limit: 10 })
   assert.equal(installedNow.items.find((item) => item.name === "unlisted-tui")?.installed, false, "npm search keeps unlisted packages separate")
