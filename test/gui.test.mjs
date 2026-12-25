@@ -639,6 +639,30 @@ assert.equal(rpcCalls.filter((c) => c.method === "market").at(-1).input.offset, 
 editor.SetText("")
 editor.Changed.Fire("")
 
+// 4e) OpenDock page links use its slug for scoped packages (owner--name), not a literal slash path.
+rpcResults.market = (input) => ({
+  at: Date.now(),
+  total: 1,
+  items: input.offset === 0 ? [entry("@magpie-community/opencode-kiro-auth")] : [],
+  categories: [],
+  counts,
+})
+const refreshForLink = find(page.render(view, {}), (n) => n.type === "iconButton" && n.props?.key === "refresh")
+refreshForLink.props.onPress()
+await new Promise((r) => setTimeout(r, 20))
+const scopedTree = page.render(view, {})
+const scopedTitle = find(scopedTree, (n) => n.props?.key === "title")
+assert.ok(scopedTitle, "scoped plugin card has a clickable title")
+scopedTitle.props.onPress()
+assert.equal(lastExternal, "https://www.opendock.net/zh/plugins/magpie-community--opencode-kiro-auth", "scoped OpenDock link uses the page slug")
+rpcResults.market = (input) => ({
+  at: Date.now(),
+  total: 25,
+  items: many.slice(input.offset, input.offset + input.limit),
+  categories: [{ id: "tools", label: "Tools", labelZh: "工具", count: 25 }],
+  counts,
+})
+
 // 5) Header hidden -> slot renders null.
 const headerStore = services.Store.Value("header", true)
 // 6) commands run

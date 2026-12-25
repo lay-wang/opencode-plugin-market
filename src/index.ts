@@ -329,8 +329,9 @@ const npmRank = (item: { downloads: number; stars: number }) =>
 
 /* ---------- plugin preview images ---------- */
 
-// README content image first, then GitHub's generated social preview. Only URLs are cached: no image bytes are held
-// server-side, and the cache is bounded so a long-running window cannot grow it without limit.
+// Only a README content image becomes a preview. No README image means no image at all: the text card stays compact
+// without a placeholder or an auto-generated social card. Only URLs are cached; no image bytes are held server-side,
+// and the cache is bounded so a long-running window cannot grow it without limit.
 const PREVIEW_OK_MS = 12 * 60 * 60 * 1000
 const PREVIEW_MISS_MS = 30 * 60 * 1000
 const PREVIEW_MAX = 1200
@@ -340,7 +341,7 @@ const repoParts = (repo: string | null) => repo?.match(/^https:\/\/github\.com\/
 
 // Only these hosts are checked server-side; other https hosts are left to the desktop image loader (no SSRF).
 const VERIFY_IMAGE_HOST =
-  /^https:\/\/(?:(?:raw|user-images|private-user-images|media|objects|cloud)\.githubusercontent\.com|github\.com|opengraph\.githubassets\.com)\//i
+  /^https:\/\/(?:(?:raw|user-images|private-user-images|media|objects|cloud)\.githubusercontent\.com|github\.com)\//i
 
 async function fetchLimitedText(url: string, maxBytes = 256 * 1024): Promise<string | null> {
   try {
@@ -425,10 +426,6 @@ async function previewImage(name: string): Promise<string | null> {
     if (parts) {
       const repo = `https://github.com/${parts[0]}/${parts[1]}`
       image = await readmePreview(repo)
-      if (!image) {
-        const social = `https://opengraph.githubassets.com/1/${parts[0]}/${parts[1]}`
-        if (await imageIsUsable(social)) image = social
-      }
     }
   } catch {}
   previewCache.delete(name)
@@ -975,7 +972,7 @@ export default Plugin.define({
       return { items: items.slice(offset, offset + limit), total: items.length }
     }
 
-    /** Display previews for the packages on the current page: README content image, then GitHub social preview. */
+    /** Display previews for the packages on the current page: first README content image, or none. */
     const previews = async (input: { names: string[] }) => {
       const valid = /^(@[\w.-]+\/)?[\w.-]+$/
       const names = [...new Set(input.names.filter((name) => typeof name === "string" && valid.test(name)))].slice(0, 20)

@@ -358,6 +358,9 @@ function registerMarket(ctx, shared) {
   const zh = () => I18n.Locale().id.startsWith("zh")
   const descOf = (entry) => (zh() ? entry.descriptionZh || entry.description : entry.description)
   const labelOf = (item) => (zh() ? item.labelZh || item.label : item.label)
+  // OpenDock pages use a slug: unscoped names as-is, scoped as `owner--name` (not `/@owner/name`).
+  const openPageUrl = (name) =>
+    `${zh() ? "https://www.opendock.net/zh/plugins" : "https://www.opendock.net/plugins"}/${name.replace(/^@/, "").replace("/", "--")}`
 
   const pageList = (page, pages) => {
     if (pages <= 7) return Array.from({ length: pages }, (_, index) => index + 1)
@@ -578,7 +581,7 @@ function registerMarket(ctx, shared) {
             cursor: "pointer",
             help: T("openPage"),
             w: "full",
-            onPress: () => System.OpenExternal(`https://www.opendock.net/zh/plugins/${entry.name}/`),
+            onPress: () => System.OpenExternal(openPageUrl(entry.name)),
           },
           [
             ui.row({ gap: 6, align: "center", wrap: true }, [

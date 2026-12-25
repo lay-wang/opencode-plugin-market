@@ -621,10 +621,14 @@ try {
     previewResults.items,
     [
       { name: "preview-ok", image: "https://raw.githubusercontent.com/acme/preview-ok/HEAD/assets/demo.png" },
-      { name: "preview-fallback", image: "https://opengraph.githubassets.com/1/acme/preview-fallback" },
+      { name: "preview-fallback", image: null },
       { name: "preview-none", image: null },
     ],
-    "previews prefer the first README content image, then social preview, and dedupe/validate names",
+    "previews use the first README content image, and show no image when there is none",
+  )
+  assert.ok(
+    !previewFetches.some((line) => line.includes("opengraph.githubassets.com")),
+    "packages without a README image do not fall back to an auto-generated social card",
   )
   const previewFetchesAfter = previewFetches.length
   const cachedPreview = await call("previews", { names: ["preview-ok"] })
