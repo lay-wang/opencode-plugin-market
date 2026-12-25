@@ -127,5 +127,6 @@
   "cli.uninstallTitle": "Uninstall {{name}}?",
   "cli.uninstallBody": "Removes its entry from the config and deletes its downloaded package files.",
   "cli.refreshDone": "Catalog refreshed",
-  "err.npmSearchFailed": "npm search failed:"
+  "err.npmSearchFailed": "npm search failed:",
+  "npmSearchHint": "Search npm, e.g. memory"
 }

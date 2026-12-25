@@ -11,6 +11,7 @@ function registerMarket(ctx, shared) {
   const { changed, I18n, Server, Dialog, Store, System, Layout, header, listsStore } = shared
   const T = (key, args) => I18n.T(key, args)
   const editor = ctx.CreateEditor("")
+  const npmEditor = ctx.CreateEditor("")
 
   const state = {
     tab: "discover",
@@ -33,6 +34,7 @@ function registerMarket(ctx, shared) {
     loadError: null,
     updates: [],
     updating: null,
+    npm: { hits: [], loading: false, error: null, searched: false },
     started: false,
   }
   let loadSeq = 0
@@ -157,6 +159,25 @@ function registerMarket(ctx, shared) {
     }
   }
 
+  // npm plugins OpenDock has not listed; searched explicitly because each query costs several registry requests.
+  const searchNpm = async () => {
+    if (state.npm.loading) return
+    state.npm.loading = true
+    state.npm.error = null
+    changed.Fire()
+    try {
+      const next = await rpc(Server, "npmSearch", { query: npmEditor.Text().trim(), limit: 20 })
+      state.npm.hits = next.items
+      state.npm.searched = true
+    } catch (error) {
+      state.npm.error = errorText(messageOf(error), T)
+    } finally {
+      state.npm.loading = false
+      changed.Fire()
+    }
+  }
+  npmEditor.Submitted.Connect(() => void searchNpm())
+
   // install and update run as server-side jobs because a cold npm download outlives one call; poll until it settles.
   const waitJob = async (name) => {
     const deadline = Date.now() + JOB_WAIT_MS
@@ -206,6 +227,9 @@ function registerMarket(ctx, shared) {
         : await rpc(Server, "uninstall", { name: entry.name })
       const result = install && started.ok ? await waitJob(entry.name) : started
       setResult(result)
+      if (result.ok) {
+        state.npm.hits = state.npm.hits.map((hit) => (hit.name === entry.name ? { ...hit, installed: install } : hit))
+      }
       await load()
       await refreshUpdates()
     } catch (error) {
@@ -251,14 +275,15 @@ function registerMarket(ctx, shared) {
       const locale = I18n.Locale().id
       return view.Memo(
         "confirm-install",
-        `${locale}:${entry.name}`,
+        `${locale}:${entry.name}:${entry.unlisted ? "unlisted" : "catalog"}`,
         () =>
           ui.frame({ key: "confirm-install", w: 460, pad: 16, gap: 12 }, [
             ui.dialogHeader({ title: T("confirmTitle") }),
             ui.text(T("confirmBody"), { size: 13, lineHeight: 20, color: "text-base", wrap: true }),
+            entry.unlisted ? ui.text(T("cli.npmSource"), { size: 12, color: "status-danger", wrap: true }) : null,
             ui.col({ gap: 4 }, [
               ui.text(`opencode plugin add ${entry.name}`, { size: 12, color: "text-weak", mono: true, wrap: true }),
-              ui.text(`${T("confirmSource")} registry.npmjs.org · ${T("confirmWrites")} opencode.jsonc / opencode.json → plugins[]`, {
+              ui.text(`${T("confirmSource")} registry.npmjs.org · ${T("confirmWrites")} opencode.jsonc / opencode.json / cli.json → plugins[]`, {
                 size: 12,
                 color: "text-weaker",
                 wrap: true,
@@ -377,6 +402,97 @@ function registerMarket(ctx, shared) {
             ui.button({ text: T("clear"), variant: "neutral", onPress: clearFilters }),
             ui.spacer({ grow: 1 }),
             ui.button({ text: T("viewCount", { n: state.total }), variant: "contrast", onPress: () => Dialog.Close() }),
+          ]),
+        ])
+      })
+    },
+  })
+
+  ctx.AddDialog({
+    id: "npm-search",
+    size: "large",
+    render: (view) => {
+      const locale = I18n.Locale().id
+      return view.Memo("npm-search", `${changed.Version()}:${npmEditor.Version()}:${locale}`, () => {
+        const np = state.npm
+        let body
+        if (np.loading) {
+          body = ui.box({ key: "npm-loading", w: "full", py: 24, align: "center", justify: "center" }, [ui.loader({})])
+        } else if (np.error) {
+          body = ui.text(np.error, { key: "npm-error", size: 13, color: "status-danger", wrap: true, w: "full" })
+        } else if (!np.searched) {
+          body = ui.text(T("cli.npmPrompt"), { key: "npm-hint", size: 13, color: "text-weak", wrap: true, w: "full", pad: 8 })
+        } else if (!np.hits.length) {
+          body = ui.text(T("cli.npmEmpty"), { key: "npm-empty", size: 13, color: "text-weak", wrap: true, w: "full", pad: 8 })
+        } else {
+          body = ui.col(
+            { key: "npm-results", w: "full", gap: 8 },
+            np.hits.map((hit) =>
+              ui.col(
+                {
+                  key: `npm-${hit.name}`,
+                  w: "full",
+                  gap: 6,
+                  pad: 10,
+                  radius: 8,
+                  border: "border-weak",
+                  borderWidth: 1,
+                  fill: "surface-1",
+                },
+                [
+                  ui.row({ gap: 6, align: "center", wrap: true }, [
+                    ui.text(hit.name, { size: 13, weight: "semibold", color: "text-strong", noWrap: true, truncate: true }),
+                    hit.version ? ui.text(`v${hit.version}`, { size: 11, color: "text-weaker" }) : null,
+                    hit.installed ? ui.text(`✓ ${T("installedBadge")}`, { size: 11, color: "status-success" }) : null,
+                    hit.tuiOnly ? ui.badge({ key: "npm-tui", text: T("tuiOnly"), variant: "warning" }) : null,
+                  ]),
+                  ui.text(hit.description || T("cli.npmSource"), {
+                    size: 12,
+                    lineHeight: 18,
+                    color: "text-weak",
+                    wrap: true,
+                    maxLines: 2,
+                    w: "full",
+                  }),
+                  ui.row({ gap: 6, align: "center", w: "full" }, [
+                    ui.text(T("cli.npmSource"), { size: 11, color: "text-weaker", grow: 1, noWrap: true, truncate: true }),
+                    ui.button({
+                      key: `npm-action-${hit.name}`,
+                      text: hit.installed ? T("uninstall") : T("install"),
+                      size: "small",
+                      variant: hit.installed ? "neutral" : "contrast",
+                      loading: state.busy === hit.name,
+                      onPress: () => pick({ ...hit, unlisted: true }),
+                    }),
+                  ]),
+                ],
+              ),
+            ),
+          )
+        }
+        return ui.frame({ key: "npm-search-root", w: "full", h: "full", pad: 16, gap: 12 }, [
+          ui.dialogHeader({ title: T("cli.searchNpm") }),
+          ui.row({ key: "npm-search-row", w: "full", gap: 8, align: "center" }, [
+            ui.field({
+              key: "npm-query",
+              editor: npmEditor,
+              w: "full",
+              grow: 1,
+              placeholder: T("npmSearchHint"),
+              icon: "magnifying-glass",
+              clearable: npmEditor.Text().length > 0,
+            }),
+            ui.button({
+              key: "npm-search-submit",
+              text: T("search"),
+              variant: "contrast",
+              loading: np.loading,
+              onPress: () => void searchNpm(),
+            }),
+          ]),
+          ui.col({ key: "npm-body", w: "full", grow: 1, gap: 10, scrollY: true }, [body]),
+          ui.row({ w: "full", gap: 8, align: "center", justify: "end" }, [
+            ui.button({ key: "npm-done", text: T("done"), variant: "neutral", onPress: () => Dialog.Close() }),
           ]),
         ])
       })
@@ -572,6 +688,15 @@ function registerMarket(ctx, shared) {
           text: activeCount() ? `${T("filters")} (${activeCount()})` : T("filters"),
           variant: activeCount() ? "contrast" : "neutral",
           onPress: () => Dialog.Open("filters"),
+        }),
+        ui.button({
+          key: "npm-open",
+          text: T("cli.searchNpm"),
+          variant: "neutral",
+          onPress: () => {
+            Dialog.Open("npm-search")
+            if (!state.npm.searched && !state.npm.loading) void searchNpm()
+          },
         }),
       ]),
       ui.row({ key: "chips", w: "full", gap: 6, align: "center", wrap: true }, [

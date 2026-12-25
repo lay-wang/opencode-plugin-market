@@ -127,5 +127,6 @@
   "cli.uninstallTitle": "解除安裝 {{name}}？",
   "cli.uninstallBody": "會從設定中移除外掛，並刪除已下載的套件檔案。",
   "cli.refreshDone": "目錄已重新整理",
-  "err.npmSearchFailed": "npm 搜尋失敗："
+  "err.npmSearchFailed": "npm 搜尋失敗：",
+  "npmSearchHint": "搜尋 npm，例如 memory"
 }

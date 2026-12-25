@@ -118,27 +118,36 @@ const rpcResults = {
   job: () => ({ state: "done", ok: true, error: null }),
   setEnabled: () => ({ ok: true, error: null }),
   removeSpec: () => ({ ok: true, error: null }),
+  npmSearch: (input) => ({
+    items: [
+      { name: "unlisted-tui", version: "2.0.0", description: "TUI helper", repo: null, tuiOnly: true, installed: false },
+    ],
+  }),
 }
 
-const editor = {
-  text: "",
-  _changed: signal(),
-  _submitted: signal(),
-  Text() {
-    return this.text
-  },
-  Version() {
-    return this.text.length
-  },
-  SetText(v) {
-    this.text = v
-  },
-  Changed: null,
-  Submitted: null,
-  on() {},
+const makeEditor = () => {
+  const item = {
+    text: "",
+    _changed: signal(),
+    _submitted: signal(),
+    Text() {
+      return this.text
+    },
+    Version() {
+      return this.text.length
+    },
+    SetText(v) {
+      this.text = v
+    },
+    Changed: null,
+    Submitted: null,
+    on() {},
+  }
+  item.Changed = item._changed
+  item.Submitted = item._submitted
+  return item
 }
-editor.Changed = editor._changed
-editor.Submitted = editor._submitted
+const createdEditors = []
 
 const makeStore = (initial) => ({
   value: initial,
@@ -220,7 +229,11 @@ const ctx = {
   contract: "1.22",
   options: {},
   CreateSignal: () => signal(),
-  CreateEditor: () => editor,
+  CreateEditor: () => {
+    const item = makeEditor()
+    createdEditors.push(item)
+    return item
+  },
   GetService: (name) => services[name],
   AddSettingsPage: (spec) => contributions.pages.push(spec),
   AddCommand: (spec) => contributions.commands.push(spec),
@@ -232,6 +245,9 @@ const ctx = {
 const init = require(path.join(root, "init.js"))
 assert.equal(init.half, "window")
 init.setup(ctx)
+const editor = createdEditors[0]
+const npmEditor = createdEditors[1]
+assert.ok(editor && npmEditor, "market page creates editors for catalog search and npm search")
 console.log("registered:", Object.fromEntries(Object.entries(contributions).map(([k, v]) => [k, v.map((x) => x.id)])))
 
 const memoVersions = new Map()
@@ -403,6 +419,60 @@ const skillDesc = find(skillNode, (n) => n.type === "text" && n.props?.noWrap ==
 assert.ok(skillDesc, "skill description uses noWrap with truncate")
 console.log("toggle dialog ok")
 
+// 4b) Desktop npm search for plugins OpenDock has not listed.
+const npmOpen = find(page.render(view, {}), (n) => n.type === "button" && n.props?.key === "npm-open")
+assert.ok(npmOpen, "page exposes the npm search button")
+npmOpen.props.onPress()
+assert.equal(openedDialogs.at(-1).id, "npm-search", "npm button opens the npm search dialog")
+await new Promise((r) => setTimeout(r, 20))
+const npmDialog = contributions.dialogs.find((d) => d.id === "npm-search")
+assert.ok(npmDialog, "npm search dialog is registered")
+const npmCalls = () => rpcCalls.filter((c) => c.method === "npmSearch")
+assert.equal(npmCalls().length, 1, "opening the dialog runs an initial search")
+assert.deepEqual(npmCalls().at(-1).input, { query: "", limit: 20 }, "initial npm search lists popular unlisted plugins")
+const npmTree = npmDialog.render(view, {})
+assert.ok(JSON.stringify(npmTree).includes("unlisted-tui"), "npm hit is listed")
+assert.ok(JSON.stringify(npmTree).includes(catalogs.zh["cli.npmSource"]), "unlisted warning is shown")
+const npmAction = find(npmTree, (n) => n.type === "button" && n.props?.key === "npm-action-unlisted-tui")
+assert.ok(npmAction, "npm hit has an install/uninstall button")
+npmAction.props.onPress()
+assert.equal(openedDialogs.at(-1).id, "confirm-install", "npm install asks for confirmation")
+const npmConfirm = contributions.dialogs
+  .find((d) => d.id === "confirm-install")
+  .render(view, { data: openedDialogs.at(-1).data })
+assert.ok(JSON.stringify(npmConfirm).includes(catalogs.zh["cli.npmSource"]), "confirmation repeats the unlisted warning")
+assert.ok(JSON.stringify(npmConfirm).includes("cli.json"), "confirmation names cli.json as a possible target")
+const npmOk = find(npmConfirm, (n) => n.type === "button" && n.props?.variant === "contrast")
+assert.ok(npmOk)
+const npmInstallsBefore = rpcCalls.filter((c) => c.method === "install").length
+npmOk.props.onPress()
+await new Promise((r) => setTimeout(r, 20))
+assert.equal(rpcCalls.filter((c) => c.method === "install").length, npmInstallsBefore + 1, "confirming installs the npm hit")
+assert.ok(rpcCalls.some((c) => c.method === "install" && c.input.name === "unlisted-tui"))
+const npmTreeInstalled = npmDialog.render(view, {})
+assert.ok(JSON.stringify(npmTreeInstalled).includes(catalogs.zh.installedBadge), "hit shows installed after the job succeeds")
+assert.ok(
+  find(npmTreeInstalled, (n) => n.type === "button" && n.props?.key === "npm-action-unlisted-tui") &&
+    find(npmTreeInstalled, (n) => n.type === "button" && n.props?.key === "npm-action-unlisted-tui").props.text ===
+      catalogs.zh.uninstall,
+  "installed hit offers uninstall",
+)
+npmEditor.SetText("memory")
+npmEditor.Submitted.Fire("memory")
+await new Promise((r) => setTimeout(r, 20))
+assert.equal(npmCalls().at(-1).input.query, "memory", "submitting the npm search editor searches its query")
+rpcResults.npmSearch = () => {
+  throw new Error("err.npmSearchFailed HTTP 500")
+}
+const npmSubmit = find(npmDialog.render(view, {}), (n) => n.type === "button" && n.props?.key === "npm-search-submit")
+npmSubmit.props.onPress()
+await new Promise((r) => setTimeout(r, 20))
+assert.ok(JSON.stringify(npmDialog.render(view, {})).includes("npm 搜索失败： HTTP 500"), "npm search errors show in the dialog")
+rpcResults.npmSearch = (input) => ({
+  items: [{ name: "unlisted-tui", version: "2.0.0", description: "TUI helper", repo: null, tuiOnly: true, installed: false }],
+})
+console.log("npm search dialog ok")
+
 // 5) Header hidden -> slot renders null.
 const headerStore = services.Store.Value("header", true)
 // 6) commands run
@@ -420,6 +490,8 @@ check(toggleTree2)
 check(toggleConfirm)
 check(slotTree)
 check(confirmTree)
+check(npmTree)
+check(npmConfirm)
 check(uninstallConfirm.render(view, { data: { name: "opencode-beta" } }))
 // Confirm dialogs must redraw when opened for a different package in the same locale.
 const installDialog = contributions.dialogs.find((d) => d.id === "confirm-install")

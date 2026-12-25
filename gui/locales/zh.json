@@ -127,5 +127,6 @@
   "cli.uninstallTitle": "卸载 {{name}}？",
   "cli.uninstallBody": "会从配置中删除该插件，并删除已下载的包文件。",
   "cli.refreshDone": "目录已刷新",
-  "err.npmSearchFailed": "npm 搜索失败："
+  "err.npmSearchFailed": "npm 搜索失败：",
+  "npmSearchHint": "搜索 npm，例如 memory"
 }
