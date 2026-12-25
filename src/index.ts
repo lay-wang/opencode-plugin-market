@@ -13,6 +13,7 @@ const SELF = "plugin-market"
 const CATALOG = "https://www.opendock.net/api/v1/catalog"
 const NPM_SEARCH = "https://registry.npmjs.org/-/v1/search"
 const CACHE_MS = 12 * 60 * 60 * 1000
+const CATALOG_RETRY_MS = 5 * 60 * 1000
 // Bump when the shape of a cached entry changes, so an old cache is refetched instead of read.
 const CACHE_V = 7
 
@@ -46,7 +47,13 @@ type Entry = {
 
 type Category = { id: string; label: string; labelZh: string; count: number }
 
-type Catalog = { at: number; items: Entry[]; categories: Category[] }
+type Catalog = {
+  at: number
+  items: Entry[]
+  categories: Category[]
+  /** False when the Chinese catalog request failed and descriptions are English-only; retry sooner. */
+  zhReady?: boolean
+}
 
 type ToggleRow = {
   id: string
@@ -455,15 +462,21 @@ async function cachedCatalog(): Promise<Catalog | undefined> {
         tuiOnly: typeof entry.tuiOnly === "boolean" ? entry.tuiOnly : !desktop(surfaces),
       } as Entry
     })
-    return { ...(value as Catalog), items }
+    // Older caches did not record zhReady. If none of their descriptions differ, the Chinese request had failed.
+    const legacyZhReady = items.some((entry) => entry.descriptionZh && entry.descriptionZh !== entry.description)
+    const zhReady = typeof (value as Catalog).zhReady === "boolean" ? (value as Catalog).zhReady : legacyZhReady
+    return { ...(value as Catalog), items, zhReady }
   } catch {}
   return undefined
 }
 
+const catalogFresh = (catalog: Catalog) =>
+  Date.now() - catalog.at < (catalog.zhReady === false ? CATALOG_RETRY_MS : CACHE_MS)
+
 async function readCatalog(refresh = false): Promise<Catalog> {
-  if (!refresh && memo && Date.now() - memo.at < CACHE_MS) return memo
+  if (!refresh && memo && catalogFresh(memo)) return memo
   const cached = await cachedCatalog()
-  if (!refresh && cached && Date.now() - cached.at < CACHE_MS) return (memo = cached)
+  if (!refresh && cached && catalogFresh(cached)) return (memo = cached)
   try {
     return (memo = await downloadCatalog())
   } catch (error) {
@@ -483,7 +496,7 @@ type Payload = {
 
 /** One language per request. A non-English locale still names every package, so the two can be paired by name. */
 async function readLocale(locale: string): Promise<Payload> {
-  const res = await fetch(`${CATALOG}?locale=${locale}`, { signal: AbortSignal.timeout(20_000) })
+  const res = await fetch(`${CATALOG}?locale=${locale}`, { signal: AbortSignal.timeout(60_000) })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const body = (await res.json()) as Payload
   if (!Array.isArray(body.plugins) || !body.plugins.length) throw new Error("catalog is empty")
@@ -493,9 +506,12 @@ async function readLocale(locale: string): Promise<Payload> {
 async function downloadCatalog(): Promise<Catalog> {
   let failure = ""
   try {
-    const en = await readLocale("en")
-    // The second language is a nicety: an English page still reads, a missing one only loses the Chinese copy.
-    const zh: Payload | undefined = await readLocale("zh").catch(() => undefined)
+    // Fetch both languages together: a slow Chinese catalog must not serialize behind the English one.
+    const [en, zh] = await Promise.all([
+      readLocale("en"),
+      readLocale("zh").catch(() => undefined as Payload | undefined),
+    ])
+    const zhReady = Boolean(zh && Array.isArray(zh.plugins) && zh.plugins.length)
     const named = new Map((zh?.plugins ?? []).map((entry): [string, Record<string, unknown>] => [String(entry.name ?? ""), entry]))
     const labelEn = new Map((en.categories ?? []).map((item): [string, string] => [String(item.id ?? ""), String(item.name ?? "")]))
     const labelZh = new Map((zh?.categories ?? []).map((item): [string, string] => [String(item.id ?? ""), String(item.name ?? "")]))
@@ -511,7 +527,7 @@ async function downloadCatalog(): Promise<Catalog> {
         owner: String(entry.owner ?? ""),
         avatar: entry.avatar ? String(entry.avatar) : null,
         description,
-        descriptionZh: String(named.get(name)?.description ?? description),
+        descriptionZh: String(named.get(name)?.description ?? description) || description,
         stars: Number(entry.stars ?? 0),
         downloads: Number(entry.downloadsMonth ?? 0),
         score: Number(entry.score ?? 0),
@@ -533,7 +549,7 @@ async function downloadCatalog(): Promise<Catalog> {
         return { id, label: first.label, labelZh: first.labelZh, count: items.filter((item) => item.category === id).length }
       })
       .sort((a, b) => b.count - a.count)
-    const next = { v: CACHE_V, at: Date.now(), items, categories }
+    const next = { v: CACHE_V, at: Date.now(), items, categories, zhReady }
     // A failed write costs the next start a download, nothing more.
     await fs.mkdir(join(configDir, SELF), { recursive: true }).catch(() => {})
     await fs.writeFile(cachePath, JSON.stringify(next)).catch(() => {})

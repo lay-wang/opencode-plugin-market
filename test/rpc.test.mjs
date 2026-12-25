@@ -101,13 +101,26 @@ try {
       },
     ],
   }
-  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => structuredClone(catalog) })
+  const catalogFetches = []
+  globalThis.fetch = async (url) => {
+    const href = String(url)
+    catalogFetches.push(href)
+    const body = structuredClone(catalog)
+    if (href.includes("locale=zh")) {
+      body.plugins[0].description = "中文说明"
+      body.categories[0].name = "工具"
+    }
+    return { ok: true, status: 200, json: async () => body }
+  }
   const refreshed = await call("market", { ...query, refresh: true })
   assert.deepEqual(
     refreshed.items.map((item) => item.name),
     ["demo-plugin"],
     "refresh skips the cached catalog and fetches immediately",
   )
+  assert.ok(catalogFetches.some((url) => url.includes("locale=zh")), "catalog refresh also requests the Chinese locale")
+  assert.equal(refreshed.items[0].descriptionZh, "中文说明", "Chinese descriptions come from the locale=zh catalog")
+  assert.equal(refreshed.items[0].labelZh, "工具", "Chinese category labels come from the locale=zh catalog")
   globalThis.fetch = previousFetch
 
   assert.deepEqual(await call("updates", {}), { items: [] }, "updates reads installed specs and npm versions")
