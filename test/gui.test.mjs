@@ -21,6 +21,7 @@ const ui = new Proxy(
     get(target, prop) {
       if (prop in target) return target[prop]
       if (prop === "text") return (text, props = {}) => ({ type: "text", text, props, children: [] })
+      if (prop === "rich") return (items, props = {}) => ({ type: "rich", items, props, children: [] })
       return (props = {}, children = []) => ({ type: String(prop), props, children })
     },
   },
@@ -46,6 +47,7 @@ let rpcCalls = []
 let openedDialogs = []
 let lastExternal = ""
 let settingsButton = false
+let narrowMode = false
 
 const signal = () => {
   const listeners = []
@@ -231,6 +233,8 @@ const services = {
     },
     Locale: () => ({ id: locale, tag: locale === "zh" ? "zh-CN" : "en-US", name: locale, direction: "ltr" }),
     Date: (ms, style) => `DATE(${style})`,
+    RelativeTime: (value, unit) => `${Math.abs(value)} ${unit}${Math.abs(value) === 1 ? "" : "s"} ${value < 0 ? "ago" : "from now"}`,
+    RelativeDay: (days) => (days === 0 ? "today" : null),
     Changed: signal(),
   },
   Server: {
@@ -262,7 +266,7 @@ const services = {
     },
   },
   Layout: {
-    Narrow: () => false,
+    Narrow: () => narrowMode,
     OpenSettings(id) {
       settingsButton = id
     },
@@ -336,6 +340,8 @@ assert.equal(cards.length, 2, "cards=" + cards.map(c=>c.props?.key))
 assert.ok(find(tree2, (n) => n.type === "button" && n.props?.key === "install"))
 assert.ok(JSON.stringify(tree2).includes("工具"))
 assert.ok(JSON.stringify(tree2).includes("中文描述"))
+assert.equal(find(tree2, (n) => /^tag-\d+$/.test(String(n.props?.key || ""))), undefined, "raw keywords are not card badges")
+assert.ok(JSON.stringify(tree2).includes(catalogs.zh.updated.replace("{{time}}", "today")), "card meta shows relative update time")
 console.log("page render ok: 2 cards, localized category and description")
 
 // 1b) Refresh passes refresh: true so the server bypasses its 12h catalog cache.
@@ -423,6 +429,17 @@ assert.notEqual(memoVersions.get("plugin-market"), beforeVersion, "editor change
 editor.SetText("")
 editor.Changed.Fire("")
 await new Promise((r) => setTimeout(r, 230))
+editor.SetText("opencode")
+editor.Submitted.Fire("opencode")
+await new Promise((r) => setTimeout(r, 20))
+const queryTree = page.render(view, {})
+const bestBadge = find(queryTree, (n) => n.props?.key === "tag-best")
+assert.ok(bestBadge && bestBadge.props.text === catalogs.zh["cli.bestMatch"], "first search result carries the best match badge")
+const highlighted = find(queryTree, (n) => n.type === "rich" && Array.isArray(n.items) && n.items.some((item) => item.bold && /opencode/i.test(item.text)))
+assert.ok(highlighted, "matched query text is highlighted in card title/description")
+editor.SetText("")
+editor.Submitted.Fire("")
+await new Promise((r) => setTimeout(r, 20))
 console.log("search input ok")
 
 // 4) Toggle dialog renders and interactions work.
@@ -844,17 +861,18 @@ assert.deepEqual(
   "visible cards' second screenshots come before lower cards",
 )
 assert.deepEqual(
-  held.slice(8).map((src) => src.split("/").at(-1)),
-  ["c.png", "c.png"],
-  "remaining slots go to visible cards' later screenshots",
+  held.slice(8).map((src) => src.match(/acme\/([^/]+)\//)[1]),
+  ["queue-4", "queue-5"],
+  "remaining slots go to below-fold first screenshots",
 )
+assert.ok(!held.some((src) => src.endsWith("/c.png")), "cards load at most two previews; the rest stay in the gallery")
 const queueTree = page.render(view, {})
 assert.ok(find(queueTree, (n) => n.props?.key === "preview-loading-queue-0-0"), "pending tile keeps a placeholder")
-assert.ok(find(queueTree, (n) => n.props?.key === "preview-loading-queue-4-0"), "below-fold cards stay queued without fetching")
+assert.ok(find(queueTree, (n) => n.props?.key === "preview-loading-queue-6-0"), "below-fold cards stay queued without fetching")
 heldStates.set("held-0", { status: "loaded", width: 640, height: 360 })
 await new Promise((r) => setTimeout(r, 180))
 assert.equal(held.length, 11, "a finished image frees one slot for the next queued tile")
-assert.match(held[10], /acme\/queue-2\/HEAD\/c\.png$/, "next in queue is the remaining visible card screenshot")
+assert.match(held[10], /acme\/queue-6\/HEAD\/a\.png$/, "next in queue is the next below-fold first screenshot")
 const loadedQueueTree = page.render(view, {})
 assert.ok(find(loadedQueueTree, (n) => n.type === "image" && n.props?.key === "preview-queue-0-0"), "loaded image appears while others wait")
 
@@ -870,12 +888,31 @@ const restoredTree = page.render(view, {})
 assert.ok(find(restoredTree, (n) => n.props?.key === "card-opencode-page-0"), "normal fixture restored after queue test")
 console.log("preview concurrency + priority ok")
 
+// 4h) Narrow windows replace the horizontal chip row with a category dropdown.
+narrowMode = true
+const narrowTree = page.render(view, {})
+const catSelect = find(narrowTree, (n) => n.type === "select" && n.props?.key === "cat-select")
+assert.ok(catSelect, "narrow layout shows a category dropdown")
+assert.equal(find(narrowTree, (n) => n.props?.key === "cat-tools"), undefined, "narrow layout hides the chip buttons")
+catSelect.props.onChange({ value: "tools" })
+await new Promise((r) => setTimeout(r, 20))
+assert.equal(rpcCalls.filter((c) => c.method === "market").at(-1).input.category, "tools", "dropdown picks a category")
+const catSelect2 = find(page.render(view, {}), (n) => n.type === "select" && n.props?.key === "cat-select")
+catSelect2.props.onChange({ value: "all" })
+await new Promise((r) => setTimeout(r, 20))
+assert.equal(rpcCalls.filter((c) => c.method === "market").at(-1).input.category, null, "dropdown all clears the category")
+narrowMode = false
+const wideTree = page.render(view, {})
+assert.ok(find(wideTree, (n) => n.props?.key === "chips" && n.type === "row"), "wide layout restores chips")
+assert.equal(find(wideTree, (n) => n.props?.key === "cat-select"), undefined, "wide layout has no category dropdown")
+console.log("category layout ok")
+
 // 5) Header hidden -> slot renders null.
 const headerStore = services.Store.Value("header", true)
 // 6) commands run
 for (const cmd of contributions.commands) console.log("command", cmd.id, cmd.title, "bind", cmd.bind)
 // 7) UI nodes only have allowed node types
-const allowed = new Set(["col", "row", "box", "frame", "text", "button", "iconButton", "switch", "field", "tabs", "badge", "spacer", "divider", "loader", "keybind", "dialogHeader", "icon", "image", "tooltip", "progressBar", "slider", "pill", "select", "segmented"])
+const allowed = new Set(["col", "row", "box", "frame", "text", "rich", "button", "iconButton", "switch", "field", "tabs", "badge", "spacer", "divider", "loader", "keybind", "dialogHeader", "icon", "image", "tooltip", "progressBar", "slider", "pill", "select", "segmented"])
 const bad = new Set()
 const check = (tree) =>
   walk(tree, (n) => {

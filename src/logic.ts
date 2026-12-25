@@ -453,33 +453,85 @@ export type Searchable = {
   name: string
   description: string
   descriptionZh: string
-  keywords: string
   label: string
   labelZh: string
+  stars?: number
+  downloads?: number
 }
 
+const normalizeText = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim()
+
+// Short ASCII terms need word boundaries so `git` does not match every `github` and `digit`; longer terms and CJK
+// stay substring matches (which is also how Chinese has no word spaces).
+const hasTerm = (text: string, term: string) => {
+  if (!term) return false
+  if (/^[a-z0-9_-]{1,3}$/.test(term)) return new RegExp(`(^|[^a-z0-9])${term}([^a-z0-9]|$)`).test(text)
+  return text.includes(term)
+}
+
+const termScore = (fields: string[], query: string, tokens: string[]) => {
+  let best = 0
+  for (const field of fields) {
+    const text = normalizeText(field)
+    if (!text) continue
+    if (query.includes(" ") ? text.includes(query) : hasTerm(text, query)) best = Math.max(best, 1)
+    else if (tokens.length > 1 && tokens.every((token) => hasTerm(text, token))) best = Math.max(best, 0.9)
+    else if (tokens.some((token) => hasTerm(text, token))) best = Math.max(best, 0.7)
+  }
+  return best
+}
+
+const qualityFactor = (item: Searchable) => {
+  const stars = Math.log10(Math.max(0, item.stars ?? 0) + 10)
+  const downloads = Math.log10(Math.max(0, item.downloads ?? 0) + 10)
+  return 1 + 0.35 * Math.min(1, (stars + downloads) / 12)
+}
+
+const bySearchScore = (left: { item: Searchable; score: number }, right: { item: Searchable; score: number }) =>
+  right.score - left.score ||
+  (right.item.stars ?? 0) - (left.item.stars ?? 0) ||
+  (right.item.downloads ?? 0) - (left.item.downloads ?? 0) ||
+  left.item.name.localeCompare(right.item.name)
+
 /**
- * Fuzzy match, best hit first, with the same key weights and tolerance OpenDock's own site uses. A plain substring
- * test missed typos, extra words and the order of words, and it left results ordered by popularity rather than by
- * how well they matched. Both languages are indexed, so an English query and a Chinese one both land. Built per
- * query: ~20ms for the whole catalog is cheaper than keeping a stale index.
+ * Tiered relevance × quality search. Exact/term matches in title/name outrank description/category matches, while
+ * popularity breaks ties (and nudges close matches) instead of letting a name-only match lose to a famous unrelated
+ * package. Fuzzy matching is a fallback only for queries with no exact matches, so short queries do not explode.
  */
 export function search<T extends Searchable>(items: T[], query: string): T[] {
+  const needle = normalizeText(query)
+  if (!needle) return []
+  const tokens = needle.split(" ").filter(Boolean)
+  const scored: Array<{ item: T; score: number }> = []
+  for (const item of items) {
+    const primary = termScore([item.title, item.name], needle, tokens)
+    const secondary = termScore([item.description, item.descriptionZh, item.label, item.labelZh], needle, tokens)
+    const relevance = Math.max(primary, secondary * 0.75)
+    if (relevance > 0) scored.push({ item, score: relevance * qualityFactor(item) })
+  }
+  if (scored.length) {
+    return scored.sort(bySearchScore).map((hit) => hit.item)
+  }
+  if (needle.length < 2) return []
   const fuse = new Fuse(items, {
     keys: [
       { name: "title", weight: 3 },
       { name: "name", weight: 3 },
       { name: "description", weight: 2 },
       { name: "descriptionZh", weight: 2 },
-      { name: "label", weight: 2 },
-      { name: "labelZh", weight: 2 },
-      { name: "keywords", weight: 1.5 },
+      { name: "label", weight: 1.5 },
+      { name: "labelZh", weight: 1.5 },
     ],
-    threshold: 0.35,
+    threshold: 0.25,
     ignoreLocation: true,
     minMatchCharLength: 2,
+    includeScore: true,
   })
-  return fuse.search(query).map((hit) => hit.item)
+  return fuse
+    .search(needle)
+    .map((hit) => ({ item: hit.item, score: (1 - (hit.score ?? 1)) * qualityFactor(hit.item) }))
+    .sort(bySearchScore)
+    .map((hit) => hit.item)
 }
 
 /* ---------- sorting and filtering ---------- */

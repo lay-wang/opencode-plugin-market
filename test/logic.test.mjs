@@ -44,6 +44,34 @@ assert.equal(first("Tools & Commands"), "opencode-plugin-market", "search: Engli
 assert.equal(first("marketplace"), "@aria/marketplace", "search: name outranks keywords")
 assert.equal(first("turn plugins on and off"), "opencode-toggle-thing", "search: English description")
 assert.deepEqual(search(catalog, "zzzz"), [], "search: garbage matches nothing")
+
+// Quality breaks relevance ties, and short queries do not trigger fuzzy noise.
+const quality = (name, title, extra = {}) => ({
+  name,
+  title,
+  description: "",
+  descriptionZh: "",
+  keywords: "",
+  label: "",
+  labelZh: "",
+  ...extra,
+})
+const ranked = [
+  quality("@tavily/opencode-plugin", "@tavily/opencode-plugin", { stars: 504, downloads: 3870 }),
+  quality("@joe-broadhead/opencode-tavily", "Tavily", { stars: 1, downloads: 628 }),
+  quality("opencode-browser", "Browser", { stars: 124, downloads: 1319 }),
+  quality("opencode-browser-weak", "Browser Weak", { stars: 7, downloads: 2538 }),
+  quality("com.example.notifier", "Notifier", { descriptionZh: "发送系统通知", stars: 874, downloads: 28855 }),
+  quality("com.example.tiny-notify", "Tiny Notify", { descriptionZh: "轻量通知", stars: 0, downloads: 10 }),
+]
+assert.equal(search(ranked, "tavily")[0].name, "@tavily/opencode-plugin", "search: quality breaks a name-match tie")
+assert.equal(search(ranked, "browser")[0].name, "opencode-browser", "search: higher-quality browser wins")
+assert.equal(search(ranked, "通知")[0].name, "com.example.notifier", "search: popularity lifts a description match")
+const short = [
+  quality("opencode-git", "Git", { description: "git tools" }),
+  quality("opencode-digit", "Digit", { description: "digital tools" }),
+]
+assert.deepEqual(search(short, "git").map((item) => item.name), ["opencode-git"], "search: short query skips fuzzy noise")
 console.log("search: fuzzy, ranking, label and language checks passed")
 
 // The sort the page offers, and the windows behind the time filter.
@@ -119,7 +147,7 @@ console.log("cache slot checks passed")
 // The GUI helper is plain CommonJS with no requires; load it in a function scope to test its pure helpers.
 const guiModule = { exports: {} }
 new Function("module", "exports", readFileSync(new URL("../gui/lib.js", import.meta.url), "utf8"))(guiModule, guiModule.exports)
-const { errorText, compact } = guiModule.exports
+const { errorText, compact, highlightSegments } = guiModule.exports
 // Errors arrive as keys, sometimes with detail from the tool that failed; raw CLI output must pass through.
 const t = (key) => (key === "err.busy" ? "busy" : key === "err.catalogFailed" ? "catalog failed:" : key)
 assert.equal(errorText("err.busy", t), "busy", "error: key is translated")
@@ -127,6 +155,17 @@ assert.equal(errorText("err.catalogFailed HTTP 500", t), "catalog failed: HTTP 5
 assert.equal(errorText("npm ERR! 404", t), "npm ERR! 404", "error: raw output is not translated")
 assert.equal(compact(460700), "460.7k", "compact: thousands")
 assert.equal(compact(1200000), "1.2m", "compact: millions")
+assert.deepEqual(
+  highlightSegments("OpenCode plugin", "code"),
+  [{ text: "Open", match: false }, { text: "Code", match: true }, { text: " plugin", match: false }],
+  "highlight: case-insensitive Latin token",
+)
+assert.deepEqual(
+  highlightSegments("插件市场", "市场"),
+  [{ text: "插件", match: false }, { text: "市场", match: true }],
+  "highlight: Chinese token",
+)
+assert.deepEqual(highlightSegments("no match", "zzz"), [{ text: "no match", match: false }], "highlight: no match stays plain")
 
 
 // OpenDock discovers plugins by this keyword and keeps only the first 8 keywords, so both rules are load-bearing.

@@ -1,11 +1,11 @@
 "use strict"
 
 const ui = require("@opencode/ui")
-const { rpc, compact, errorText, messageOf } = require("./lib")
+const { rpc, compact, errorText, messageOf, highlightSegments } = require("./lib")
 
 const PAGE = 12
 const NPM_PAGE = 12
-const CARD_SHOTS = 3
+const CARD_SHOTS = 2
 const CARD_SHOT_W = 132
 const CARD_SHOT_H = 88
 const CONFIRM_SHOT_W = 200
@@ -959,15 +959,30 @@ function registerMarket(ctx, shared) {
   // --- page ---
 
   const tag = (key, text, variant) => ui.badge({ key, text, variant: variant || "neutral" })
+  const updatedText = (ms) => {
+    if (!ms) return ""
+    const days = Math.max(0, Math.floor((Date.now() - ms) / 86_400_000))
+    const time = days === 0 ? I18n.RelativeDay(0) || I18n.RelativeTime(0, "day") : I18n.RelativeTime(-days, "day")
+    return T("updated", { time })
+  }
+  const richText = (text, query, props) => {
+    const segments = highlightSegments(text, query)
+    if (!segments.some((segment) => segment.match)) return ui.text(text, props)
+    return ui.rich(
+      segments.map((segment) => (segment.match ? { text: segment.text, bold: true, color: "text-interactive" } : { text: segment.text })),
+      props,
+    )
+  }
 
-  const card = (entry) => {
+  const card = (entry, best = false) => {
     const update = pendingFor(entry.name)
-    const tags = entry.keywords
-      .split(" ")
-      .filter((word) => word && word !== "opencode-plugin" && word !== "opencode")
-      .slice(0, 3)
+    const query = editor.Text().trim()
     const tuiOnly = entry.tuiOnly
     const offCatalog = Boolean(entry.offCatalog)
+    const updated = offCatalog ? "" : updatedText(entry.pushedAt)
+    const meta = offCatalog
+      ? `npmjs.org · ${T("offCatalogBadge")}`
+      : [entry.owner, `↓${compact(entry.downloads)}`, `★${compact(entry.stars)}`, updated].filter(Boolean).join(" · ")
     return ui.col(
       { key: `card-${entry.name}`, w: "full", gap: 8, pad: 12, radius: 8, border: "border-weak", borderWidth: 1, fill: "surface-1" },
       [
@@ -985,7 +1000,7 @@ function registerMarket(ctx, shared) {
           },
           [
             ui.row({ gap: 6, align: "center", w: "full" }, [
-              ui.text(offCatalog ? entry.name : entry.title, {
+              richText(offCatalog ? entry.name : entry.title, query, {
                 size: 14,
                 weight: "semibold",
                 color: "text-strong",
@@ -994,23 +1009,34 @@ function registerMarket(ctx, shared) {
                 shrink: true,
                 minW: 0,
               }),
+              best ? tag("tag-best", T("cli.bestMatch"), "accent") : null,
               entry.version ? ui.text(`v${entry.version}`, { size: 11, color: "text-weaker", noWrap: true }) : null,
               entry.installed ? ui.text(`✓ ${T("installedBadge")}`, { size: 11, color: "status-success", noWrap: true }) : null,
             ]),
           ],
         ),
-        ui.text(offCatalog ? `npmjs.org · ${T("offCatalogBadge")}` : `${entry.owner} · ↓${compact(entry.downloads)} · ★${compact(entry.stars)}`, {
+        ui.text(meta, {
           size: 11,
           color: "text-weaker",
-          noWrap: true, truncate: true,
+          noWrap: true,
+          truncate: true,
+          w: "full",
+          help: entry.pushedAt ? I18n.Date(entry.pushedAt, "dateTime") : undefined,
+        }),
+        richText(offCatalog ? T("offCatalogDesc") : descOf(entry), query, {
+          size: 12,
+          lineHeight: 18,
+          color: "text-weak",
+          wrap: true,
+          maxLines: 2,
+          grow: 1,
           w: "full",
         }),
-        ui.text(offCatalog ? T("offCatalogDesc") : descOf(entry), { size: 12, lineHeight: 18, color: "text-weak", wrap: true, maxLines: 3, grow: 1, w: "full" }),
         offCatalog
           ? ui.row({ gap: 4, wrap: true, align: "center", w: "full" }, [tag("tag-off", T("offCatalogBadge"), "warning")])
           : ui.row({ gap: 4, wrap: true, align: "center", w: "full" }, [
               tag(`tag-cat`, labelOf(entry)),
-              ...tags.map((word, index) => tag(`tag-${index}`, word)),
+              entry.health === "warn" ? tag("tag-warn", T("warn"), "warning") : null,
               entry.health === "danger" ? tag("tag-danger", T("danger"), "danger") : null,
               entry.opencode && entry.opencode !== "v2" && entry.opencode !== "both"
                 ? tag("tag-v1", String(entry.opencode), "danger")
@@ -1157,7 +1183,7 @@ function registerMarket(ctx, shared) {
     } else if (rows.length === 0) {
       content.push(ui.text(T("empty"), { key: "empty", size: 13, color: "text-weak", pad: 16 }))
     } else {
-      content.push(ui.col({ key: "cards", w: "full", cols: narrow ? 1 : 2, gap: 10 }, rows.map((entry) => card(entry))))
+      content.push(ui.col({ key: "cards", w: "full", cols: narrow ? 1 : 2, gap: 10 }, rows.map((entry, index) => card(entry, state.page === 1 && index === 0 && Boolean(editor.Text().trim())))))
     }
     if (!state.loading) {
       const bar = pager("catalog", state.total, state.page, PAGE, state.loading, (next) => {
@@ -1259,32 +1285,55 @@ function registerMarket(ctx, shared) {
           : null,
       ]),
       state.tab !== "npm" && state.tab !== "installed"
-        ? ui.row({ key: "chips", w: "full", gap: 6, align: "center", wrap: true }, [
-            ui.button({
-              key: "cat-all",
-              text: `${state.opencode === "v2" ? T("allCompatible") : T("allCategories")} (${compact(state.total)})`,
-              size: "small",
-              variant: state.category === null ? "contrast" : "neutral",
-              onPress: () => {
-                state.category = null
-                state.page = 1
-                void load(1)
-              },
-            }),
-            ...cats.map((item) =>
-              ui.button({
-                key: `cat-${item.id}`,
-                text: labelOf(item),
-                size: "small",
-                variant: state.category === item.id ? "contrast" : "neutral",
-                onPress: () => {
-                  state.category = state.category === item.id ? null : item.id
+        ? narrow
+          ? ui.row({ key: "chips", w: "full", gap: 6, align: "center" }, [
+              ui.select({
+                key: "cat-select",
+                w: "full",
+                value: state.category ?? "all",
+                options: [
+                  {
+                    value: "all",
+                    label: `${state.opencode === "v2" ? T("allCompatible") : T("allCategories")} (${compact(state.total)})`,
+                  },
+                  ...cats.map((item) => ({ value: item.id, label: labelOf(item) })),
+                ],
+                onChange: (event) => {
+                  const value = String(event.value)
+                  state.category = value === "all" ? null : value
                   state.page = 1
                   void load(1)
                 },
               }),
-            ),
-          ])
+            ])
+          : ui.row({ key: "chips", w: "full", gap: 6, align: "center", scrollX: true, py: 2 }, [
+              ui.button({
+                key: "cat-all",
+                shrink: false,
+                text: `${state.opencode === "v2" ? T("allCompatible") : T("allCategories")} (${compact(state.total)})`,
+                size: "small",
+                variant: state.category === null ? "contrast" : "neutral",
+                onPress: () => {
+                  state.category = null
+                  state.page = 1
+                  void load(1)
+                },
+              }),
+              ...cats.map((item) =>
+                ui.button({
+                  key: `cat-${item.id}`,
+                  shrink: false,
+                  text: labelOf(item),
+                  size: "small",
+                  variant: state.category === item.id ? "contrast" : "neutral",
+                  onPress: () => {
+                    state.category = state.category === item.id ? null : item.id
+                    state.page = 1
+                    void load(1)
+                  },
+                }),
+              ),
+            ])
         : null,
       state.tab === "npm" ? npmNotice() : null,
       ...(state.tab === "npm" ? npmContent(narrow) : content),

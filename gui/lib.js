@@ -27,4 +27,21 @@ const errorText = (text, T) => {
 
 const messageOf = (error) => (error && typeof error === "object" && "message" in error ? String(error.message) : String(error))
 
-module.exports = { rpc, compact, errorText, messageOf }
+/** Splits text into plain/matched segments for `ui.rich`; no tokens or no hit returns one plain segment. */
+const highlightSegments = (text, query) => {
+  const value = String(text ?? "")
+  const tokens = [...new Set(String(query ?? "").trim().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length)
+  if (!value || !tokens.length) return [{ text: value, match: false }]
+  const pattern = new RegExp(tokens.map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "gi")
+  const out = []
+  let last = 0
+  for (const match of value.matchAll(pattern)) {
+    if (match.index > last) out.push({ text: value.slice(last, match.index), match: false })
+    out.push({ text: match[0], match: true })
+    last = match.index + match[0].length
+  }
+  if (last < value.length) out.push({ text: value.slice(last), match: false })
+  return out.length ? out : [{ text: value, match: false }]
+}
+
+module.exports = { rpc, compact, errorText, messageOf, highlightSegments }
